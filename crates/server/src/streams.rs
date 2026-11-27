@@ -37,7 +37,7 @@ use klapz_core::settings::{self, SettingsRepository};
 use klapz_core::sidecar::{SidecarError, SidecarSource};
 use klapz_core::stream::SubtitleFormat as PlayerSubtitleFormat;
 use klapz_core::stream::{
-    Delivery, FallbackRefusal, StartedStream, StreamEngine, StreamError, StreamOrder,
+    Delivery, DynamicRange, FallbackRefusal, StartedStream, StreamEngine, StreamError, StreamOrder,
     StreamProtocol, StreamQuality, StreamTrack, SubtitleFile, SubtitleOutput,
 };
 use klapz_transcoder::adapt;
@@ -48,6 +48,7 @@ use klapz_transcoder::plan::{
 };
 use klapz_transcoder::session::{DashTrack, Output, Protocol, StreamRequest, SubtitleDelivery};
 use klapz_transcoder::subtitle::SubtitleFormat;
+use klapz_transcoder::tone_map::{self, Curve, OutputRange, ToneMapDecision, ToneMapping};
 use klapz_transcoder::{TranscodeError, Transcoder};
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
@@ -298,8 +299,9 @@ const fn adaptation_of(quality: StreamQuality) -> Adaptation {
     }
 }
 
-fn ladder_limits(order: &StreamOrder) -> Limits {
+fn ladder_limits(order: &StreamOrder, tone_map: bool) -> Limits {
     Limits {
+        tone_map,
         max_video_kbps: order.limits.max_video_bitrate.map(|bits| bits / 1000),
         convert_audio: order.limits.convert_audio,
         adaptation: adaptation_of(order.limits.quality),
@@ -312,6 +314,37 @@ fn ladder_limits(order: &StreamOrder) -> Limits {
                 CopyCodecs::named(names.iter().map(String::as_str))
             }),
     }
+}
+
+const fn dynamic_range(range: DynamicRange) -> tone_map::DynamicRange {
+    match range {
+        DynamicRange::Sdr => tone_map::DynamicRange::Sdr,
+        DynamicRange::Pq => tone_map::DynamicRange::Pq,
+        DynamicRange::Hlg => tone_map::DynamicRange::Hlg,
+        DynamicRange::DolbyVisionOnly => tone_map::DynamicRange::DolbyVisionOnly,
+    }
+}
+
+/// The owner's tone mapping, `None` when it is off. A value the transcoder cannot take gives
+/// way to the default: the player asked for a picture, not for a setting.
+fn tone_mapping_of(values: &HashMap<&str, String>) -> Option<ToneMapping> {
+    let value = |definition: &settings::SettingDefinition| {
+        values
+            .get(definition.key)
+            .map_or(definition.default, String::as_str)
+    };
+    let number = |definition: &settings::SettingDefinition| value(definition).parse::<f64>().ok();
+    if value(&settings::TONE_MAPPING_ENABLED) == "false" {
+        return None;
+    }
+    let default = ToneMapping::default();
+    Some(ToneMapping {
+        curve: Curve::named(value(&settings::TONE_MAPPING_ALGORITHM)).unwrap_or(default.curve),
+        range: OutputRange::named(value(&settings::TONE_MAPPING_RANGE)).unwrap_or(default.range),
+        desaturation: number(&settings::TONE_MAPPING_DESATURATION).unwrap_or(default.desaturation),
+        peak: number(&settings::TONE_MAPPING_PEAK).unwrap_or(default.peak),
+        parameter: number(&settings::TONE_MAPPING_PARAMETER),
+    })
 }
 
 fn stream_error(error: TranscodeError) -> StreamError {
@@ -346,6 +379,48 @@ impl Streams {
             Err(error) => {
                 tracing::warn!(%error, "settings unreadable: the default H.264 preset applies");
                 H264Preset::default()
+            }
+        }
+    }
+
+    /// The tone mapping an owner chose. Settings that cannot be read leave the stream to the
+    /// defaults, as they do the preset.
+    async fn tone_mapping(&self) -> Option<ToneMapping> {
+        match settings::settings(self.settings.as_ref(), Some("transcoder.tone_mapping")).await {
+            Ok(listed) => {
+                let values = listed
+                    .iter()
+                    .map(|setting| (setting.definition.key, setting.value()))
+                    .collect();
+                tone_mapping_of(&values)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "settings unreadable: the default tone mapping applies");
+                tone_mapping_of(&HashMap::new())
+            }
+        }
+    }
+
+    /// Whether this conversion tone-maps, and how. A source that cannot be brought to SDR here
+    /// is sent as it is, and logged so that an owner finds it.
+    async fn tone_map_of(&self, order: &StreamOrder) -> Option<tone_map::ToneMap> {
+        let decision = tone_map::decide(
+            dynamic_range(order.source.dynamic_range),
+            order.limits.hdr,
+            self.tone_mapping().await,
+            self.transcoder.tone_map_filters().await,
+        );
+        match decision {
+            ToneMapDecision::ToSdr(tone_map) => Some(tone_map),
+            ToneMapDecision::AsIs => None,
+            ToneMapDecision::Unsupported => {
+                tracing::warn!(
+                    path = %order.source.path,
+                    range = ?order.source.dynamic_range,
+                    "sent HDR as it is to a player that displays SDR: this transcoder cannot \
+                     tone-map it, and its colors will be wrong"
+                );
+                None
             }
         }
     }
@@ -438,6 +513,7 @@ impl Streams {
         let protocol = protocol_of(protocol);
         let text_subtitle = order.subtitle.as_ref().and_then(TextSubtitle::of);
         let measured = &order.source;
+        let tone_map = self.tone_map_of(&order).await;
         let ladder = plan_ladder(
             &StreamSource {
                 video_codec: &measured.video.codec,
@@ -448,7 +524,7 @@ impl Streams {
                 frame_rate: measured.frame_rate,
             },
             protocol,
-            ladder_limits(&order),
+            ladder_limits(&order, tone_map.is_some()),
         )
         .map_err(stream_error)?;
         let top = *ladder.top();
@@ -479,6 +555,7 @@ impl Streams {
                 subtitle: order.subtitle.as_ref().map(subtitle_delivery),
                 text_subtitles: text_subtitles(&order),
                 h264_preset: self.h264_preset().await,
+                tone_map,
             })
             .await
             .map_err(stream_error)?;
@@ -1340,6 +1417,67 @@ mod tests {
         assert_eq!(settings::H264_PRESET.default, H264Preset::default().name());
     }
 
+    #[test]
+    fn every_tone_mapping_choice_is_one_the_transcoder_knows() {
+        let choices = |definition: &settings::SettingDefinition| {
+            let klapz_core::settings::SettingKind::Choice(choices) = definition.kind else {
+                panic!("{} is a choice", definition.key);
+            };
+            choices
+        };
+        let curves: Vec<&str> = Curve::ALL.iter().map(|curve| curve.name()).collect();
+        assert_eq!(choices(&settings::TONE_MAPPING_ALGORITHM), curves);
+        let ranges: Vec<&str> = OutputRange::ALL.iter().map(|range| range.name()).collect();
+        assert_eq!(choices(&settings::TONE_MAPPING_RANGE), ranges);
+        // The settings' defaults are the transcoder's.
+        assert_eq!(
+            tone_mapping_of(&HashMap::new()),
+            Some(ToneMapping::default())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stream_takes_the_tone_mapping_an_owner_chose() {
+        let repository = Arc::new(klapz_core::testing::InMemorySettings::default());
+        let streams = Streams::new(Arc::new(Transcoder::default()), repository.clone());
+        let chosen = |pairs: &[(&settings::SettingDefinition, &str)]| {
+            pairs
+                .iter()
+                .map(|(definition, value)| klapz_core::settings::SettingUpdate {
+                    key: definition.key.to_owned(),
+                    value: Some((*value).to_owned()),
+                })
+                .collect::<Vec<_>>()
+        };
+        let update = chosen(&[
+            (&settings::TONE_MAPPING_ALGORITHM, "hable"),
+            (&settings::TONE_MAPPING_RANGE, "pc"),
+            (&settings::TONE_MAPPING_DESATURATION, "0.5"),
+            (&settings::TONE_MAPPING_PEAK, "10"),
+            (&settings::TONE_MAPPING_PARAMETER, "0.3"),
+        ]);
+        settings::update_settings(repository.as_ref(), &update, klapz_core::UserId::new(1), 0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            streams.tone_mapping().await,
+            Some(ToneMapping {
+                curve: Curve::Hable,
+                range: OutputRange::Full,
+                desaturation: 0.5,
+                peak: 10.0,
+                parameter: Some(0.3),
+            })
+        );
+        let off = chosen(&[(&settings::TONE_MAPPING_ENABLED, "false")]);
+        settings::update_settings(repository.as_ref(), &off, klapz_core::UserId::new(1), 0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(streams.tone_mapping().await, None);
+    }
+
     #[tokio::test]
     async fn a_stream_takes_the_preset_an_owner_chose() {
         let repository = Arc::new(klapz_core::testing::InMemorySettings::default());
@@ -1657,6 +1795,7 @@ mod tests {
                 bitrate: Some(8_000_000),
                 frame_rate: None,
                 duration_ms: Some(1000),
+                dynamic_range: DynamicRange::Sdr,
                 video: track("h264"),
                 audio: track("aac"),
                 subtitles: Vec::new(),

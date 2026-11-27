@@ -241,6 +241,7 @@ async fn start() -> Result<(), Box<dyn std::error::Error>> {
     let directory: Arc<dyn AccountDirectory> = Arc::new(klapz_api_plex::plex_tv::PlexTv::new()?);
     let transcoder = Arc::new(transcoder());
     transcoder.remove_leftover_sessions();
+    tokio::spawn(report_tone_mapping(Arc::clone(&transcoder)));
     let settings: Arc<dyn klapz_core::settings::SettingsRepository> =
         Arc::new(klapz_db::SqlSettingsRepository::new(connection.clone()));
     let streams = Arc::new(streams::Streams::new(
@@ -402,6 +403,18 @@ fn show_tray(
 async fn check_media_tools() {
     if let Err(error) = analyzer::MediaReader::from_env().check().await {
         tracing::error!(%error, "library scans cannot analyse files until this is fixed");
+    }
+}
+
+/// Lists the transcoder's filters once, so that the first HDR stream does not wait for it, and
+/// says what HDR it can bring to SDR.
+async fn report_tone_mapping(transcoder: Arc<klapz_transcoder::Transcoder>) {
+    if transcoder.tone_map_filters().await.zscale {
+        tracing::info!("the transcoder tone-maps PQ and HLG video to SDR");
+    } else {
+        tracing::warn!(
+            "the transcoder has no zscale: PQ video is tone-mapped to SDR, HLG video goes to              SDR players as it is"
+        );
     }
 }
 

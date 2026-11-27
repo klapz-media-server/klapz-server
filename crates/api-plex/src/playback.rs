@@ -337,6 +337,9 @@ impl<'a> Selection<'a> {
             },
             burn_subtitle: self.delivery == Some(Delivery::Burn),
             copy_codecs: CopyCodecs::H264,
+            // Whether the stream tone-maps is the engine's to decide, from the owner's
+            // settings: of a copy, this decision would only differ for HDR in H.264.
+            tone_map: false,
         };
         Ok(plan_stream(&source, protocol, limits)?)
     }

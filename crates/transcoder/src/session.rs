@@ -30,6 +30,7 @@ use crate::plan::{
     Ladder, StreamPlan, Track, VideoAction, VideoEncode,
 };
 use crate::subtitle::{self, Extraction, SubtitleFormat};
+use crate::tone_map::ToneMap;
 use crate::{TranscodeError, Transcoder};
 
 /// Each session is a process and a directory of segments, and a client controls how many.
@@ -128,6 +129,8 @@ pub struct StreamRequest {
     pub text_subtitles: Vec<(Track, SubtitleFormat)>,
     /// How hard x264 works on every rung it encodes.
     pub h264_preset: H264Preset,
+    /// Every rung that encodes brings HDR to SDR this way. The ladder copies nothing then.
+    pub tone_map: Option<ToneMap>,
 }
 
 /// How a subtitle reaches the player.
@@ -208,6 +211,7 @@ impl StreamRequest {
             && self.protocol == other.protocol
             && self.subtitle == other.subtitle
             && self.h264_preset == other.h264_preset
+            && self.tone_map == other.tone_map
     }
 
     fn segment_seconds(&self) -> u32 {
@@ -1006,13 +1010,19 @@ fn video_arguments(
     action: VideoAction,
     burn: Option<Burn<'_>>,
     preset: H264Preset,
+    tone_map: Option<&ToneMap>,
 ) -> Vec<String> {
     let mut args = match action {
         VideoAction::Copy => strings(&["-map", &format!("0:{}", video.index)]),
         VideoAction::Encode(encode) => {
+            // Tone-mapped after scaling, which is cheaper on the smaller picture and keeps
+            // the labels the burn and the audio count on.
             let scale = format!(
-                "[0:{}]scale=w={}:h={}:force_divisible_by=4[0];[0]format=pix_fmts=yuv420p|nv12[1]",
-                video.index, encode.width, encode.height
+                "[0:{}]scale=w={}:h={}:force_divisible_by=4[0];[0]{}format=pix_fmts=yuv420p|nv12[1]",
+                video.index,
+                encode.width,
+                encode.height,
+                tone_map.map(ToneMap::filters).unwrap_or_default()
             );
             match burn {
                 Some(Burn::Text {
@@ -1120,6 +1130,7 @@ fn stream_arguments(
         run.plan.video,
         burn,
         request.h264_preset,
+        request.tone_map.as_ref(),
     ));
     args.extend(audio_arguments(&request.audio, run.plan, burn, client));
     if request.protocol == Protocol::Dash
@@ -2382,6 +2393,7 @@ mod tests {
             subtitle: None,
             text_subtitles: Vec::new(),
             h264_preset: H264Preset::default(),
+            tone_map: None,
         }
     }
 
@@ -2573,6 +2585,34 @@ mod tests {
         // The filter reads the track itself: no libass, no output decoding it alongside.
         assert!(!joined.contains("inlineass"), "{joined}");
         assert!(!joined.contains("nullfile"), "{joined}");
+    }
+
+    #[test]
+    fn tone_maps_after_scaling_without_moving_the_labels() {
+        use crate::tone_map::{self, DynamicRange, ToneMapDecision, ToneMapFilters, ToneMapping};
+
+        let ToneMapDecision::ToSdr(tone_map) = tone_map::decide(
+            DynamicRange::Pq,
+            false,
+            Some(ToneMapping::default()),
+            ToneMapFilters::default(),
+        ) else {
+            panic!("PQ is tone-mapped for an SDR player");
+        };
+        let mut asked = burned(1.0);
+        asked.subtitle = Some(SubtitleDelivery::Burn {
+            track: track(3, "pgs", "fr"),
+            scale: 1.0,
+        });
+        asked.tone_map = Some(tone_map);
+        let args = arguments(&asked, 1, None);
+        let at = |flag: &str| args.iter().position(|arg| arg == flag).unwrap();
+        assert_eq!(
+            args[at("-filter_complex") + 1],
+            "[0:5]scale=w=1920:h=1080:force_divisible_by=4[0];             [0]format=p010le,tonemap=tonemap=hable:desat=0,format=pix_fmts=yuv420p|nv12[1];             [0:3]scale=1920:1080[2];[1][2]overlay[3]"
+        );
+        assert!(args.join(" ").contains("osr=48000[4] -map [4]"));
+        assert!(!asked.produces_the_same_as(&burned(1.0)));
     }
 
     #[test]

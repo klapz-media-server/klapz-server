@@ -27,6 +27,9 @@ pub enum ServerSettingKind {
     Choice,
     /// A whole number between `minimum` and `maximum`, both included.
     Integer,
+    /// A number between `decimalMinimum` and `decimalMaximum`, both included, written in
+    /// decimal without exponent: `0`, `0.5`. Empty for none when `allowsEmpty`.
+    Decimal,
     /// `true` or `false`.
     Boolean,
     /// An address clients can be sent to: `http` or `https`, a host, perhaps a port, nothing
@@ -56,13 +59,14 @@ impl ServerSettingObject {
         match self.0.definition.kind {
             SettingKind::Choice(_) => ServerSettingKind::Choice,
             SettingKind::Integer { .. } => ServerSettingKind::Integer,
+            SettingKind::Decimal { .. } => ServerSettingKind::Decimal,
             SettingKind::Boolean => ServerSettingKind::Boolean,
             SettingKind::Address => ServerSettingKind::Address,
         }
     }
 
     /// The value in force, in its canonical form: a choice as listed, a number in decimal,
-    /// `true` or `false`.
+    /// `true` or `false`; empty for none where the kind allows it.
     async fn value(&self) -> String {
         self.0.value()
     }
@@ -100,6 +104,34 @@ impl ServerSettingObject {
             SettingKind::Integer { maximum, .. } => Some(Int64(maximum)),
             _ => None,
         }
+    }
+
+    /// The least value a `DECIMAL` takes. Null for another kind.
+    async fn decimal_minimum(&self) -> Option<f64> {
+        match self.0.definition.kind {
+            SettingKind::Decimal { minimum, .. } => Some(minimum),
+            _ => None,
+        }
+    }
+
+    /// The greatest value a `DECIMAL` takes. Null for another kind.
+    async fn decimal_maximum(&self) -> Option<f64> {
+        match self.0.definition.kind {
+            SettingKind::Decimal { maximum, .. } => Some(maximum),
+            _ => None,
+        }
+    }
+
+    /// Whether the empty value is one it takes, meaning none: an `ADDRESS`, and some
+    /// `DECIMAL`s.
+    async fn allows_empty(&self) -> bool {
+        self.0.definition.kind.allows_empty()
+    }
+
+    /// Tuning most owners never need, which a client shows only when asked; its default is
+    /// the recommended value.
+    async fn advanced(&self) -> bool {
+        self.0.definition.advanced
     }
 
     /// When an owner last chose its value. Null while the default is in force.

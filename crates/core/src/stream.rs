@@ -53,6 +53,46 @@ impl StreamTrack {
     }
 }
 
+/// How a video's picture spans brightness, which decides whether a player that displays only
+/// SDR can be sent it as it is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DynamicRange {
+    #[default]
+    Sdr,
+    /// The PQ curve: HDR10, HDR10+, and Dolby Vision over an HDR10 base layer.
+    Pq,
+    /// Hybrid log-gamma, Dolby Vision over an HLG base layer included.
+    Hlg,
+    /// Dolby Vision with no base layer another player reads, as profile 5: its colors are
+    /// Dolby's own, and only a Dolby Vision decoder shows them right.
+    DolbyVisionOnly,
+}
+
+impl DynamicRange {
+    /// From the video track's analysis: Dolby Vision by what its base layer plays as, anything
+    /// else by its transfer characteristic. A track not analysed counts as SDR.
+    #[must_use]
+    pub fn of(video: &MediaStream) -> Self {
+        let Some(analysis) = video.video.as_deref() else {
+            return Self::Sdr;
+        };
+        if let Some(dolby_vision) = &analysis.dolby_vision {
+            return match dolby_vision.base_layer_compatibility {
+                // HDR10, and the Blu-ray's HDR10.
+                Some(1 | 6) => Self::Pq,
+                Some(4) => Self::Hlg,
+                Some(2) => Self::Sdr,
+                _ => Self::DolbyVisionOnly,
+            };
+        }
+        match analysis.color.transfer.as_deref() {
+            Some("smpte2084") => Self::Pq,
+            Some("arib-std-b67") => Self::Hlg,
+            _ => Self::Sdr,
+        }
+    }
+}
+
 /// A file and the measurements of the version it belongs to.
 #[derive(Debug, Clone)]
 pub struct StreamSource {
@@ -66,6 +106,7 @@ pub struct StreamSource {
     pub bitrate: Option<i32>,
     pub frame_rate: Option<f64>,
     pub duration_ms: Option<i64>,
+    pub dynamic_range: DynamicRange,
     pub video: StreamTrack,
     pub audio: StreamTrack,
     /// The subtitle tracks inside the file, sidecars aside: the engine may prepare those it
@@ -181,6 +222,8 @@ pub struct StreamLimits {
     /// The video codecs the player decodes, as tracks name them: only those are sent as they
     /// are. `None`, any the protocol carries.
     pub video_codecs: Option<Vec<String>>,
+    /// The player displays HDR: HDR video reaches it as it is, never tone-mapped to SDR.
+    pub hdr: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -487,6 +530,76 @@ mod tests {
         assert_eq!(StreamTrack::of(&arte).teletext_page, Some(889));
         // Read before its pages were known.
         assert_eq!(StreamTrack::of(&stored(None)).teletext_page, None);
+    }
+
+    #[test]
+    fn dynamic_range_follows_the_transfer_and_dolby_visions_base_layer() {
+        use crate::ids::{PartId, StreamId};
+        use crate::metadata::{
+            ColorDescription, DolbyVision, StatedTrack, StreamKind, TrackTraits, VideoAnalysis,
+        };
+
+        let video = |transfer: Option<&str>, base_layer: Option<Option<i32>>| MediaStream {
+            id: StreamId::new(1),
+            file_id: PartId::new(1),
+            kind: StreamKind::Video,
+            position: 0,
+            codec: Some("hevc".to_owned()),
+            language: None,
+            channels: None,
+            bitrate: None,
+            is_default: true,
+            is_forced: false,
+            external_path: None,
+            title: None,
+            stream_identifier: None,
+            profile: None,
+            bit_depth: Some(10),
+            traits: TrackTraits::default(),
+            video: Some(Box::new(VideoAnalysis {
+                color: ColorDescription {
+                    transfer: transfer.map(ToOwned::to_owned),
+                    ..ColorDescription::default()
+                },
+                dolby_vision: base_layer.map(|compatibility| DolbyVision {
+                    version: "1.0".to_owned(),
+                    profile: if compatibility.is_some() { 8 } else { 5 },
+                    level: 6,
+                    base_layer_compatibility: compatibility,
+                    has_base_layer: true,
+                    has_enhancement_layer: false,
+                    has_rpu: true,
+                }),
+                ..VideoAnalysis::default()
+            })),
+            audio: None,
+            subtitle: None,
+            required_bandwidths: Vec::new(),
+            stated: StatedTrack::default(),
+        };
+        let range = |transfer, base_layer| DynamicRange::of(&video(transfer, base_layer));
+        assert_eq!(range(Some("bt709"), None), DynamicRange::Sdr);
+        assert_eq!(range(None, None), DynamicRange::Sdr);
+        assert_eq!(range(Some("smpte2084"), None), DynamicRange::Pq);
+        assert_eq!(range(Some("arib-std-b67"), None), DynamicRange::Hlg);
+        assert_eq!(range(Some("smpte2084"), Some(Some(1))), DynamicRange::Pq);
+        assert_eq!(range(None, Some(Some(6))), DynamicRange::Pq);
+        assert_eq!(
+            range(Some("arib-std-b67"), Some(Some(4))),
+            DynamicRange::Hlg
+        );
+        assert_eq!(range(Some("bt709"), Some(Some(2))), DynamicRange::Sdr);
+        // Profile 5 states no compatibility, or 0, whatever transfer it is tagged with.
+        assert_eq!(range(None, Some(None)), DynamicRange::DolbyVisionOnly);
+        assert_eq!(
+            range(Some("smpte2084"), Some(Some(0))),
+            DynamicRange::DolbyVisionOnly
+        );
+        let unanalysed = MediaStream {
+            video: None,
+            ..video(Some("smpte2084"), None)
+        };
+        assert_eq!(DynamicRange::of(&unanalysed), DynamicRange::Sdr);
     }
 
     #[test]

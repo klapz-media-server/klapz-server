@@ -18,12 +18,19 @@ pub const MAX_VALUE_LENGTH: usize = 256;
 pub const MAX_UPDATES: usize = 100;
 
 /// What values a setting takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SettingKind {
     /// One of these words, written as listed.
     Choice(&'static [&'static str]),
     /// A whole number between these bounds, both included.
     Integer { minimum: i64, maximum: i64 },
+    /// A number between these bounds, both included, written in decimal without exponent.
+    /// `optional`: empty is a value too, for none.
+    Decimal {
+        minimum: f64,
+        maximum: f64,
+        optional: bool,
+    },
     /// `true` or `false`.
     Boolean,
     /// An address clients can be sent to, as a pairing takes one: `http` or `https`, a host,
@@ -32,13 +39,28 @@ pub enum SettingKind {
 }
 
 /// A setting the server knows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SettingDefinition {
     pub key: &'static str,
     pub kind: SettingKind,
     /// The value in force while no owner chose one, in its canonical form.
     pub default: &'static str,
     pub description: &'static str,
+    /// Tuning most owners never need, which a client keeps out of sight until asked: its
+    /// default is the recommended value.
+    pub advanced: bool,
+}
+
+impl SettingKind {
+    /// Whether the empty value is one this kind takes, meaning none.
+    #[must_use]
+    pub const fn allows_empty(self) -> bool {
+        match self {
+            Self::Address => true,
+            Self::Decimal { optional, .. } => optional,
+            Self::Choice(_) | Self::Integer { .. } | Self::Boolean => false,
+        }
+    }
 }
 
 /// x264's presets, fastest first: each trades encoding speed for compression.
@@ -63,6 +85,7 @@ pub const H264_PRESET: SettingDefinition = SettingDefinition {
                   preset makes a smaller or sharper picture at the same bitrate and costs more \
                   processor time; too slow a one cannot keep up with playback. Applies from the \
                   next stream.",
+    advanced: false,
 };
 
 pub const PUBLIC_URL: SettingDefinition = SettingDefinition {
@@ -70,10 +93,104 @@ pub const PUBLIC_URL: SettingDefinition = SettingDefinition {
     kind: SettingKind::Address,
     default: "",
     description: "The address the server is reached at from outside its network, such as a                   domain or a tunnel leading to it: `https://media.example.com`. Empty when the                   server is only reached at the addresses it listens on.",
+    advanced: false,
+};
+
+pub const TONE_MAPPING_ENABLED: SettingDefinition = SettingDefinition {
+    key: "transcoder.tone_mapping.enabled",
+    kind: SettingKind::Boolean,
+    default: "true",
+    description:
+        "Convert HDR video to SDR (BT.709) when it is converted for a player that does not \
+                  display HDR. Off, HDR is sent as it is, and looks washed out and grey on an SDR \
+                  screen. A player that displays HDR always gets it as it is. Applies from the \
+                  next stream.",
+    advanced: false,
+};
+
+/// The curves HDR's brightness is drawn onto SDR's with.
+pub const TONE_MAPPING_ALGORITHMS: &[&str] = &["bt2390", "hable", "mobius", "reinhard", "clip"];
+
+pub const TONE_MAPPING_ALGORITHM: SettingDefinition = SettingDefinition {
+    key: "transcoder.tone_mapping.algorithm",
+    kind: SettingKind::Choice(TONE_MAPPING_ALGORITHMS),
+    // The bundled ffmpeg's software `bt2390` clips at 100 cd/m², and its OpenCL tone mapper has
+    // none: hable is what Plex passes too.
+    default: "hable",
+    description: "The curve HDR brightness is drawn onto SDR with: `hable` (filmic, keeps \
+                  highlights, recommended), `mobius` (keeps contrast, may clip highlights), \
+                  `reinhard` (simple and bright), `clip` (cuts off whatever is brighter than \
+                  SDR) or `bt2390` (ITU-R BT.2390; the bundled ffmpeg's software version clips \
+                  everything above 100 cd/m², which is why it is not the default here).",
+    advanced: true,
+};
+
+/// The color range of tone-mapped video: the source's, limited or full.
+pub const TONE_MAPPING_RANGES: &[&str] = &["auto", "tv", "pc"];
+
+pub const TONE_MAPPING_RANGE: SettingDefinition = SettingDefinition {
+    key: "transcoder.tone_mapping.range",
+    kind: SettingKind::Choice(TONE_MAPPING_RANGES),
+    default: "auto",
+    description: "The color range of tone-mapped video: `auto` keeps the source's (recommended), \
+                  `tv` is limited range, `pc` full range.",
+    advanced: true,
+};
+
+pub const TONE_MAPPING_DESATURATION: SettingDefinition = SettingDefinition {
+    key: "transcoder.tone_mapping.desaturation",
+    kind: SettingKind::Decimal {
+        minimum: 0.0,
+        maximum: 10.0,
+        optional: false,
+    },
+    default: "0",
+    description: "How strongly colors brighter than SDR shows are desaturated toward white, \
+                  which avoids garish highlights at the cost of their color. 0 turns it off \
+                  (recommended); ffmpeg's own default is 2.",
+    advanced: true,
+};
+
+pub const TONE_MAPPING_PEAK: SettingDefinition = SettingDefinition {
+    key: "transcoder.tone_mapping.peak",
+    kind: SettingKind::Decimal {
+        minimum: 0.0,
+        maximum: 100.0,
+        optional: false,
+    },
+    default: "0",
+    description: "The brightest the source gets, in multiples of SDR's reference white of \
+                  100 cd/m² (ffmpeg's unit, not nits): 10 for a film mastered at 1,000 nits, 100 \
+                  for PQ's whole range. 0 reads it from the file's metadata, PQ's whole range \
+                  when it has none (recommended). Set it only when a file's metadata is wrong; \
+                  `bt2390` ignores it.",
+    advanced: true,
+};
+
+pub const TONE_MAPPING_PARAMETER: SettingDefinition = SettingDefinition {
+    key: "transcoder.tone_mapping.parameter",
+    kind: SettingKind::Decimal {
+        minimum: 0.0,
+        maximum: 100.0,
+        optional: true,
+    },
+    default: "",
+    description: "Tunes the chosen curve: `mobius`' knee, `reinhard`'s contrast. Empty uses the \
+                  curve's own (recommended).",
+    advanced: true,
 };
 
 /// Every setting, by key.
-pub const DEFINITIONS: &[SettingDefinition] = &[PUBLIC_URL, H264_PRESET];
+pub const DEFINITIONS: &[SettingDefinition] = &[
+    PUBLIC_URL,
+    H264_PRESET,
+    TONE_MAPPING_ALGORITHM,
+    TONE_MAPPING_DESATURATION,
+    TONE_MAPPING_ENABLED,
+    TONE_MAPPING_PARAMETER,
+    TONE_MAPPING_PEAK,
+    TONE_MAPPING_RANGE,
+];
 
 /// The setting declared under this key.
 #[must_use]
@@ -114,7 +231,7 @@ pub enum SettingError {
 
 impl SettingDefinition {
     /// The value in its canonical form, if this setting takes it: a choice as listed, a number
-    /// without sign or leading zeros, a boolean in lower case. Surrounding blanks are ignored.
+    /// without sign, leading zeros or exponent, a boolean in lower case. Surrounding blanks are ignored.
     ///
     /// # Errors
     ///
@@ -134,6 +251,15 @@ impl SettingDefinition {
                 .ok()
                 .filter(|number| (minimum..=maximum).contains(number))
                 .map(|number| number.to_string()),
+            SettingKind::Decimal { optional: true, .. } if value.is_empty() => Some(String::new()),
+            SettingKind::Decimal {
+                minimum, maximum, ..
+            } => value
+                .parse::<f64>()
+                .ok()
+                .filter(|number| number.is_finite() && (minimum..=maximum).contains(number))
+                // `+ 0.0` turns -0 into 0, and Display writes no exponent.
+                .map(|number| (number + 0.0).to_string()),
             SettingKind::Boolean => match value {
                 "true" | "false" => Some(value.to_owned()),
                 _ => None,
@@ -160,7 +286,7 @@ pub struct StoredSetting {
 }
 
 /// A setting with the value an owner chose for it, if one did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Setting {
     pub definition: &'static SettingDefinition,
     pub stored: Option<StoredSetting>,
@@ -410,6 +536,24 @@ mod tests {
         assert_eq!(integer.check("17"), Err(SettingError::InvalidValue));
         assert_eq!(integer.check("0"), Err(SettingError::InvalidValue));
         assert_eq!(integer.check("2.5"), Err(SettingError::InvalidValue));
+
+        let decimal = TONE_MAPPING_DESATURATION;
+        assert_eq!(decimal.check(" 0.50 ").as_deref(), Ok("0.5"));
+        assert_eq!(decimal.check("+2").as_deref(), Ok("2"));
+        assert_eq!(decimal.check("-0").as_deref(), Ok("0"));
+        assert_eq!(decimal.check("1e1").as_deref(), Ok("10"));
+        assert_eq!(decimal.check("0.0000001").as_deref(), Ok("0.0000001"));
+        for refused in ["10.5", "-1", "", "NaN", "inf", "1,5", "2;rm"] {
+            assert_eq!(
+                decimal.check(refused),
+                Err(SettingError::InvalidValue),
+                "{refused}"
+            );
+        }
+        let optional = TONE_MAPPING_PARAMETER;
+        assert_eq!(optional.check("  ").as_deref(), Ok(""));
+        assert_eq!(optional.check("0.3").as_deref(), Ok("0.3"));
+        assert!(optional.kind.allows_empty() && !decimal.kind.allows_empty());
 
         let boolean = SettingDefinition {
             kind: SettingKind::Boolean,

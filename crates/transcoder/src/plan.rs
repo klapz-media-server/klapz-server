@@ -215,6 +215,8 @@ pub struct Limits {
     pub burn_subtitle: bool,
     /// The video the player takes as it is, where the protocol carries it.
     pub copy_codecs: CopyCodecs,
+    /// The picture is tone-mapped to SDR, which only an encode can do.
+    pub tone_map: bool,
 }
 
 /// The video codecs a player decodes, so that a copy of them reaches it: H.264 always, every
@@ -495,13 +497,13 @@ pub fn plan_ladder(
 
 /// Whether the video goes as it is: HLS's MPEG-TS segments carry only H.264 here, DASH's
 /// fragmented MP4 HEVC, VP9 and AV1 too. A player that cannot decode those asks for encodes
-/// beside the copy, and drops the copy.
+/// beside the copy, and drops the copy. A picture to tone-map is never copied.
 fn copyable(source: &StreamSource<'_>, protocol: Protocol, limits: Limits) -> bool {
     let carried = match protocol {
         Protocol::Hls => source.video_codec == "h264",
         Protocol::Dash => matches!(source.video_codec, "h264" | "hevc" | "vp9" | "av1"),
     };
-    carried && limits.copy_codecs.copies(source.video_codec)
+    carried && limits.copy_codecs.copies(source.video_codec) && !limits.tone_map
 }
 
 fn fixed_video(
@@ -883,6 +885,24 @@ mod tests {
         for rung in &ladder.rungs {
             assert_eq!(encode_of(*rung).key_frames, KeyFrames::Every(5));
         }
+    }
+
+    #[test]
+    fn a_picture_to_tone_map_is_never_copied() {
+        let hevc = StreamSource {
+            video_codec: "hevc",
+            ..soul()
+        };
+        let tone_map = Limits {
+            tone_map: true,
+            ..Limits::default()
+        };
+        let plan = plan_stream(&hevc, Protocol::Dash, tone_map).unwrap();
+        assert_eq!(encode_of(plan).width, 1920);
+        let ladder = plan_ladder(&hevc, Protocol::Dash, chosen(tone_map)).unwrap();
+        assert!(!ladder.copies());
+        let plan = plan_stream(&hevc, Protocol::Dash, Limits::default()).unwrap();
+        assert_eq!(plan.video, VideoAction::Copy);
     }
 
     #[test]

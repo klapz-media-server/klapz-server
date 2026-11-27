@@ -8,7 +8,7 @@ use async_graphql::{Context, Enum, InputObject, Result, SimpleObject, ID};
 use klapz_core::lifecycle::{FallbackError, StartError};
 use klapz_core::playback::{NewPlaybackSession, PlaybackOutput, StreamDecision};
 use klapz_core::stream::{
-    Delivery, FallbackRefusal, StartedStream, StreamError, StreamLimits, StreamOrder,
+    Delivery, DynamicRange, FallbackRefusal, StartedStream, StreamError, StreamLimits, StreamOrder,
     StreamProtocol, StreamQuality, StreamSource, StreamTrack, SubtitleFormat, SubtitleOutput,
 };
 use klapz_core::tracks::selected_tracks;
@@ -158,6 +158,11 @@ pub struct StartStreamInput {
     /// `vp9`, `av1`): video in another is re-encoded. Left out, any the protocol carries is sent
     /// as it is, for a player that asks for a copy only of what it decodes.
     pub video_codecs: Option<Vec<String>>,
+    /// The player displays HDR (PQ, HLG): HDR video reaches it as it is. Left false, HDR video
+    /// is converted and tone-mapped to SDR for it, unless an owner turned that off
+    /// (`transcoder.tone_mapping.enabled`).
+    #[graphql(default)]
+    pub hdr: bool,
     /// How the quality follows the link.
     #[graphql(default_with = "StreamQualityType::Fixed")]
     pub quality: StreamQualityType,
@@ -192,6 +197,7 @@ impl StartStreamInput {
             convert_audio: self.convert_audio,
             quality: self.quality.into(),
             video_codecs: self.video_codecs.clone(),
+            hdr: self.hdr,
         }
     }
 
@@ -561,6 +567,7 @@ async fn prepare(
                 bitrate: version.bitrate,
                 frame_rate: version.frame_rate,
                 duration_ms: version.duration_ms.or(file.duration_ms),
+                dynamic_range: DynamicRange::of(video),
                 video: StreamTrack::of(video),
                 audio: StreamTrack::of(audio),
                 subtitles: embedded_subtitles(&streams).map(StreamTrack::of).collect(),
