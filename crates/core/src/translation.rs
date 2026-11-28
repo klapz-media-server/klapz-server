@@ -13,77 +13,69 @@
 use std::ops::Range;
 
 use crate::ids::{PartId, StreamId};
+use crate::language::LanguageTag;
 use crate::metadata::{MediaStream, StreamKind, TrackTraits};
 
 /// A language subtitles may be translated into.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TranslationLanguage {
-    /// ISO 639-1, as an owner names it in the settings: `fr`.
+    /// ISO 639-1, as an owner names it in the settings and as `Language::code` writes it:
+    /// `fr`.
     pub code: &'static str,
-    /// ISO 639-2/T, as tracks carry their language: `fra`.
-    pub track_code: &'static str,
     /// In English, as the model is told.
     pub name: &'static str,
 }
 
-const fn language(
-    code: &'static str,
-    track_code: &'static str,
-    name: &'static str,
-) -> TranslationLanguage {
-    TranslationLanguage {
-        code,
-        track_code,
-        name,
-    }
+const fn language(code: &'static str, name: &'static str) -> TranslationLanguage {
+    TranslationLanguage { code, name }
 }
 
 /// The languages translation produces. A language's position is part of its tracks' ids, so
 /// this list is only ever appended to.
 pub static LANGUAGES: &[TranslationLanguage] = &[
-    language("en", "eng", "English"),
-    language("fr", "fra", "French"),
-    language("es", "spa", "Spanish"),
-    language("de", "deu", "German"),
-    language("it", "ita", "Italian"),
-    language("pt", "por", "Portuguese"),
-    language("nl", "nld", "Dutch"),
-    language("pl", "pol", "Polish"),
-    language("ru", "rus", "Russian"),
-    language("uk", "ukr", "Ukrainian"),
-    language("cs", "ces", "Czech"),
-    language("sk", "slk", "Slovak"),
-    language("hu", "hun", "Hungarian"),
-    language("ro", "ron", "Romanian"),
-    language("bg", "bul", "Bulgarian"),
-    language("el", "ell", "Greek"),
-    language("tr", "tur", "Turkish"),
-    language("sv", "swe", "Swedish"),
-    language("da", "dan", "Danish"),
-    language("no", "nor", "Norwegian"),
-    language("fi", "fin", "Finnish"),
-    language("et", "est", "Estonian"),
-    language("lv", "lav", "Latvian"),
-    language("lt", "lit", "Lithuanian"),
-    language("sl", "slv", "Slovenian"),
-    language("hr", "hrv", "Croatian"),
-    language("sr", "srp", "Serbian"),
-    language("ca", "cat", "Catalan"),
-    language("eu", "eus", "Basque"),
-    language("gl", "glg", "Galician"),
-    language("ar", "ara", "Arabic"),
-    language("he", "heb", "Hebrew"),
-    language("fa", "fas", "Persian"),
-    language("hi", "hin", "Hindi"),
-    language("bn", "ben", "Bengali"),
-    language("ta", "tam", "Tamil"),
-    language("th", "tha", "Thai"),
-    language("vi", "vie", "Vietnamese"),
-    language("id", "ind", "Indonesian"),
-    language("ms", "msa", "Malay"),
-    language("zh", "zho", "Chinese"),
-    language("ja", "jpn", "Japanese"),
-    language("ko", "kor", "Korean"),
+    language("en", "English"),
+    language("fr", "French"),
+    language("es", "Spanish"),
+    language("de", "German"),
+    language("it", "Italian"),
+    language("pt", "Portuguese"),
+    language("nl", "Dutch"),
+    language("pl", "Polish"),
+    language("ru", "Russian"),
+    language("uk", "Ukrainian"),
+    language("cs", "Czech"),
+    language("sk", "Slovak"),
+    language("hu", "Hungarian"),
+    language("ro", "Romanian"),
+    language("bg", "Bulgarian"),
+    language("el", "Greek"),
+    language("tr", "Turkish"),
+    language("sv", "Swedish"),
+    language("da", "Danish"),
+    language("no", "Norwegian"),
+    language("fi", "Finnish"),
+    language("et", "Estonian"),
+    language("lv", "Latvian"),
+    language("lt", "Lithuanian"),
+    language("sl", "Slovenian"),
+    language("hr", "Croatian"),
+    language("sr", "Serbian"),
+    language("ca", "Catalan"),
+    language("eu", "Basque"),
+    language("gl", "Galician"),
+    language("ar", "Arabic"),
+    language("he", "Hebrew"),
+    language("fa", "Persian"),
+    language("hi", "Hindi"),
+    language("bn", "Bengali"),
+    language("ta", "Tamil"),
+    language("th", "Thai"),
+    language("vi", "Vietnamese"),
+    language("id", "Indonesian"),
+    language("ms", "Malay"),
+    language("zh", "Chinese"),
+    language("ja", "Japanese"),
+    language("ko", "Korean"),
 ];
 
 /// The language an owner names by its ISO 639-1 code.
@@ -91,30 +83,9 @@ pub fn language_of_code(code: &str) -> Option<&'static TranslationLanguage> {
     LANGUAGES.iter().find(|language| language.code == code)
 }
 
-/// The language of a track, which carries ISO 639-2 (`fra`, or the bibliographic `fre`) and
-/// sometimes ISO 639-1.
-fn language_of_track(language: &str) -> Option<&'static TranslationLanguage> {
-    const BIBLIOGRAPHIC: [(&str, &str); 10] = [
-        ("fre", "fra"),
-        ("ger", "deu"),
-        ("dut", "nld"),
-        ("cze", "ces"),
-        ("slo", "slk"),
-        ("rum", "ron"),
-        ("gre", "ell"),
-        ("per", "fas"),
-        ("chi", "zho"),
-        ("may", "msa"),
-    ];
-    let lower = language.to_ascii_lowercase();
-    let base = lower.split(['-', '_']).next().unwrap_or_default();
-    let terminology = BIBLIOGRAPHIC
-        .iter()
-        .find(|(bibliographic, _)| *bibliographic == base)
-        .map_or(base, |(_, terminology)| terminology);
-    LANGUAGES
-        .iter()
-        .find(|known| known.track_code == terminology || known.code == terminology)
+/// The language of a track, whatever its region: a `pt-BR` subtitle is Portuguese.
+fn language_of_track(tag: LanguageTag) -> Option<&'static TranslationLanguage> {
+    language_of_code(tag.language().code())
 }
 
 /// The services a translation can be asked of, as the settings name them.
@@ -232,13 +203,12 @@ pub fn source_track(streams: &[MediaStream]) -> Option<&MediaStream> {
                 .iter()
                 .find(|stream| stream.kind == StreamKind::Audio && stream.is_default)
         })
-        .and_then(|audio| audio.language.as_deref())
+        .and_then(|audio| audio.language)
         .and_then(language_of_track);
     let in_language = |language: &'static TranslationLanguage| {
         candidates().find(|stream| {
             stream
                 .language
-                .as_deref()
                 .and_then(language_of_track)
                 .is_some_and(|own| own == language)
         })
@@ -251,7 +221,7 @@ pub fn source_track(streams: &[MediaStream]) -> Option<&MediaStream> {
 
 /// The language a source subtitle is in, when it is one translation knows.
 pub fn source_language(source: &MediaStream) -> Option<&'static TranslationLanguage> {
-    source.language.as_deref().and_then(language_of_track)
+    source.language.and_then(language_of_track)
 }
 
 /// A translated track of `source`'s file, as every surface lists it.
@@ -266,7 +236,7 @@ fn translated_stream(
         kind: StreamKind::Subtitle,
         position: TRANSLATED_POSITIONS + i32::try_from(slot).unwrap_or(i32::MAX - 1),
         codec: Some("srt".to_owned()),
-        language: Some(language.track_code.to_owned()),
+        language: LanguageTag::parse(language.code),
         channels: None,
         bitrate: None,
         is_default: false,
@@ -633,7 +603,7 @@ mod tests {
             kind,
             position: i32::try_from(id).unwrap(),
             codec: Some(codec.to_owned()),
-            language: Some(language.to_owned()),
+            language: LanguageTag::parse(language),
             channels: None,
             bitrate: None,
             is_default: false,
@@ -664,11 +634,21 @@ mod tests {
     }
 
     #[test]
-    fn tracks_name_their_language_in_either_iso_639_2_form() {
-        assert_eq!(language_of_track("fre").unwrap().code, "fr");
-        assert_eq!(language_of_track("fra").unwrap().code, "fr");
-        assert_eq!(language_of_track("pt-BR").unwrap().code, "pt");
-        assert!(language_of_track("und").is_none());
+    fn a_track_names_its_language_in_any_code_and_region() {
+        let of = |text| language_of_track(LanguageTag::parse(text).unwrap());
+        assert_eq!(of("fre").unwrap().code, "fr");
+        assert_eq!(of("fra").unwrap().code, "fr");
+        assert_eq!(of("pt-BR").unwrap().code, "pt");
+        assert!(of("und").is_none());
+        for known in LANGUAGES {
+            assert_eq!(
+                crate::language::Language::from_code(known.code)
+                    .map(crate::language::Language::code),
+                Some(known.code),
+                "{} is not a language's own code",
+                known.code
+            );
+        }
     }
 
     #[test]
@@ -712,7 +692,7 @@ mod tests {
         let tracks = with_translations(vec![english], &languages);
         assert_eq!(tracks.len(), 2);
         let french = &tracks[1];
-        assert_eq!(french.language.as_deref(), Some("fra"));
+        assert_eq!(french.language, LanguageTag::parse("fr"));
         assert_eq!(
             french.translation.unwrap().source,
             StreamId::new(4),

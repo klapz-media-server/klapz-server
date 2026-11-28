@@ -18,6 +18,7 @@ use axum::routing::get;
 use axum::{Extension, Router};
 use klapz_api::translation::{subtitle_request, SubtitleRefusal};
 use klapz_api::ApiContext;
+use klapz_core::language::{Language, LanguageTag};
 use klapz_core::sidecar::subtitle_text;
 use klapz_core::stream::{
     StreamTrack, SubtitleFormat, SubtitleMedia, SubtitleOrigin, SubtitleRequest,
@@ -93,7 +94,13 @@ pub(crate) fn engine_track(track: &StreamTrack) -> Track {
     Track {
         index: track.position,
         codec: track.codec.clone(),
-        language: track.language.clone(),
+        language: track.language.map(|tag| tag.to_string()),
+        language_code: track
+            .language
+            .map(LanguageTag::language)
+            .filter(|language| language.is_language())
+            .and_then(Language::terminological_code)
+            .map(ToOwned::to_owned),
         teletext_page: track.teletext_page,
         file: None,
     }
@@ -225,6 +232,7 @@ async fn content(files: &SubtitleFiles, request: &SubtitleRequest) -> Result<Bod
                 index: 0,
                 codec: codec.to_owned(),
                 language: None,
+                language_code: None,
                 teletext_page: None,
                 file: None,
             };

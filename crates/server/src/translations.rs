@@ -126,7 +126,7 @@ impl Translations {
         };
         let place = self
             .transcoder
-            .subtitle_directory(&source)
+            .translations_directory(&source)
             .join(file_name(order));
         if tokio::fs::metadata(&place).await.is_ok() {
             return Ok(Translated::Kept(place));
@@ -287,13 +287,7 @@ impl Work {
                 .transcoder
                 .extract_subtitle(
                     &self.media,
-                    Track {
-                        index: track.position,
-                        codec: track.codec.clone(),
-                        language: track.language.clone(),
-                        teletext_page: track.teletext_page,
-                        file: None,
-                    },
+                    crate::subtitle_files::engine_track(track),
                     SubtitleFormat::Srt,
                 )
                 .await
@@ -316,6 +310,7 @@ impl Work {
                         index: 0,
                         codec: codec.to_owned(),
                         language: None,
+                        language_code: None,
                         teletext_page: None,
                         file: None,
                     };
@@ -513,7 +508,7 @@ mod tests {
         )
         .unwrap();
         let transcoder = Arc::new(Transcoder::new(klapz_transcoder::Config {
-            subtitles_directory: root.join("subtitles"),
+            extracts_directory: root.join("extracts"),
             ..klapz_transcoder::Config::default()
         }));
         let (settings, cipher) = configured().await;
@@ -556,8 +551,10 @@ mod tests {
         let place = translations.complete(&media, &order).await.unwrap();
         assert_eq!(
             place,
-            root.join("subtitles")
+            root.join("extracts")
+                .join("ab")
                 .join("ab12")
+                .join("translations")
                 .join("sidecar-9_ai_en.srt")
         );
         let again = translations.open(&media, &order).await.unwrap();

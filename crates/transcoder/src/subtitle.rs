@@ -54,6 +54,16 @@ const ABANDONED_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
 /// What a translation's name holds, which pruning never removes.
 pub const TRANSLATION_MARK: &str = "_ai_";
 
+/// Where in a content's directory the analysis keeps the tracks it extracted.
+const ANALYSED: &str = "subtitles";
+
+/// Where in a content's directory subtitles converted for a player are kept, within
+/// [`MAX_CACHE_BYTES`].
+const CONVERTED: &str = "converted";
+
+/// Where in a content's directory its translations are kept, never pruned.
+const TRANSLATIONS: &str = "translations";
+
 const fn max_bytes(format: SubtitleFormat) -> u64 {
     match format {
         SubtitleFormat::Ttml => MAX_TTML_BYTES,
@@ -176,6 +186,15 @@ fn touch(path: &Path) -> std::io::Result<()> {
         .set_modified(SystemTime::now())
 }
 
+fn directories(directory: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes
         .iter()
@@ -204,6 +223,32 @@ fn directory_name(source: &SubtitleSource) -> String {
     )
 }
 
+/// The directory of everything made out of a file's content, shared with the analysis:
+/// `{root}/{name[..2]}/{name}`, as the server's extracts are laid out.
+fn content_directory(root: &Path, source: &SubtitleSource) -> PathBuf {
+    let name = directory_name(source);
+    root.join(&name[..2]).join(name)
+}
+
+/// Where the analysis keeps a track it extracted as it is muxed, before any player asked:
+/// read from there rather than from the file when it is the format asked.
+fn analysed_path(
+    root: &Path,
+    source: &SubtitleSource,
+    track: &Track,
+    format: SubtitleFormat,
+) -> Option<PathBuf> {
+    usable_hash(source)?;
+    if track.teletext_page.is_some() || format == SubtitleFormat::Ttml {
+        return None;
+    }
+    Some(content_directory(root, source).join(ANALYSED).join(format!(
+        "stream-{}.{}",
+        track.index,
+        format.extension()
+    )))
+}
+
 /// The file as it stood, size and modification time, for a file named by its path: a file
 /// changed is a new name, and the old one ages out. Nothing for a file named by its content.
 fn file_stamp(source: &SubtitleSource, size: u64, modified: Option<SystemTime>) -> String {
@@ -228,17 +273,20 @@ fn cache_path(
     let page = track
         .teletext_page
         .map_or_else(String::new, |page| format!("-p{page}"));
-    root.join(directory_name(source)).join(format!(
-        "{}{page}{stamp}.{}",
-        track.index,
-        format.extension()
-    ))
+    content_directory(root, source)
+        .join(CONVERTED)
+        .join(format!(
+            "{}{page}{stamp}.{}",
+            track.index,
+            format.extension()
+        ))
 }
 
 /// Where a teletext stream is kept as it is, beside its subtitles: every page in every format
 /// is decoded from it without reading the file again, a page or a format asked later included.
 fn copy_path(root: &Path, source: &SubtitleSource, stamp: &str, index: i32) -> PathBuf {
-    root.join(directory_name(source))
+    content_directory(root, source)
+        .join(CONVERTED)
         .join(format!("{index}-raw{stamp}.nut"))
 }
 
@@ -264,9 +312,9 @@ impl Subtitles {
         }
     }
 
-    /// The directory `source`'s subtitles are kept in, its translations included.
-    pub(crate) fn directory(&self, source: &SubtitleSource) -> PathBuf {
-        self.root.join(directory_name(source))
+    /// The directory `source`'s translations are kept in, beside what else is made of it.
+    pub(crate) fn translations_directory(&self, source: &SubtitleSource) -> PathBuf {
+        content_directory(&self.root, source).join(TRANSLATIONS)
     }
 
     /// The extraction of each of `wanted`, in its order: those on disk read from it, those
@@ -284,6 +332,12 @@ impl Subtitles {
         let stamp = file_stamp(source, size, modified);
         let mut located = Vec::with_capacity(wanted.len());
         for (track, format) in wanted {
+            if let Some(path) = analysed_path(&self.root, source, track, *format) {
+                if tokio::fs::metadata(&path).await.is_ok() {
+                    located.push((track, *format, path, true));
+                    continue;
+                }
+            }
             let path = cache_path(&self.root, source, &stamp, track, *format);
             let kept = tokio::fs::metadata(&path).await.is_ok();
             located.push((track, *format, path, kept));
@@ -355,21 +409,20 @@ impl Subtitles {
     }
 }
 
-/// Across the files' directories: removes what passes left behind and the directories they
-/// emptied, then the least recently read extractions until the rest weigh three quarters of
-/// `budget`, once past it. Translations are never removed, nor counted. Nothing younger than
+/// Across the content directories' converted subtitles, the one part of them that is a cache:
+/// removes what passes left behind and the directories they emptied, then the least recently
+/// read conversions until the rest weigh three quarters of `budget`, once past it. What the
+/// analysis extracted and the translations are never removed, nor counted. Nothing younger than
 /// `abandoned_after` but a subtitle is touched: a pass may still be writing it.
 fn prune(root: &Path, budget: u64, abandoned_after: Duration) {
-    let Ok(directories) = std::fs::read_dir(root) else {
-        return;
-    };
     let old = |modified: SystemTime| modified.elapsed().is_ok_and(|age| age >= abandoned_after);
     let mut kept = Vec::new();
-    for directory in directories.flatten() {
-        if !directory.file_type().is_ok_and(|kind| kind.is_dir()) {
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(directory.path()) else {
+    let converted = directories(root)
+        .flat_map(|prefix| directories(&prefix))
+        .map(|content| content.join(CONVERTED))
+        .filter(|converted| converted.is_dir());
+    for directory in converted {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
             continue;
         };
         let mut left = 0;
@@ -385,7 +438,7 @@ fn prune(root: &Path, budget: u64, abandoned_after: Duration) {
                 continue;
             }
             left += 1;
-            if !partial && !name.contains(TRANSLATION_MARK) {
+            if !partial {
                 kept.push((modified, metadata.len(), entry.path()));
             }
         }
@@ -394,7 +447,7 @@ fn prune(root: &Path, budget: u64, abandoned_after: Duration) {
             .and_then(|metadata| metadata.modified())
             .is_ok_and(old);
         if left == 0 && emptied {
-            let _ = std::fs::remove_dir(directory.path());
+            let _ = std::fs::remove_dir(&directory);
         }
     }
     let mut weight: u64 = kept.iter().map(|(_, length, _)| length).sum();
@@ -507,7 +560,7 @@ async fn extract(tools: &Tools, source: &Path, outputs: &[Output]) -> Result<(),
     }
     let targets: Vec<SubtitleTarget> = direct.iter().map(|output| output.target()).collect();
     let streams: Vec<StreamCopy> = copied.iter().map(|(copy, _)| copy.clone()).collect();
-    let mut ran = klapz_scanner::extract_subtitles(tools, source, &targets, &streams)
+    let mut ran = klapz_scanner::extract_subtitles_as(tools, source, &targets, &streams)
         .await
         .map_err(|error| extraction_failure(&error));
     for (copy, kept) in &copied {
@@ -548,6 +601,7 @@ mod tests {
             codec: codec.to_owned(),
             language: Some("fr".to_owned()),
             file: None,
+            language_code: Some("fra".to_owned()),
         }
     }
 
@@ -610,7 +664,13 @@ mod tests {
             cache_path(root, source, stamp, &track, format)
         };
         let base = place(&film, "", 3, SubtitleFormat::WebVtt);
-        assert_eq!(base, root.join("c0ffee").join("3.vtt"));
+        assert_eq!(
+            base,
+            root.join("c0")
+                .join("c0ffee")
+                .join("converted")
+                .join("3.vtt")
+        );
         // Renamed, the same content finds what was extracted.
         assert_eq!(
             place(&hashed("/n/b.mkv", "c0ffee"), "", 3, SubtitleFormat::WebVtt),
@@ -625,6 +685,8 @@ mod tests {
             let directory = path
                 .parent()
                 .unwrap()
+                .parent()
+                .unwrap()
                 .file_name()
                 .unwrap()
                 .to_string_lossy();
@@ -637,7 +699,13 @@ mod tests {
         );
         // A teletext stream kept as it is, beside the subtitles decoded from it.
         let copy = copy_path(root, &film, "", 0);
-        assert_eq!(copy, root.join("c0ffee").join("0-raw.nut"));
+        assert_eq!(
+            copy,
+            root.join("c0")
+                .join("c0ffee")
+                .join("converted")
+                .join("0-raw.nut")
+        );
     }
 
     #[tokio::test]
@@ -697,22 +765,58 @@ mod tests {
             .await;
         assert!(prepared[0].pass.is_none());
         assert!(prepared[0].bytes().await.unwrap().ends_with(b"X\n"));
-        assert_eq!(subtitles.directory(&source), path.parent().unwrap());
+        assert_eq!(
+            subtitles.translations_directory(&source),
+            root.join("ab").join("abc").join("translations")
+        );
+    }
+
+    #[tokio::test]
+    async fn what_the_analysis_extracted_is_read_in_its_own_format_without_a_pass() {
+        let root = scratch();
+        let subtitles = Subtitles::new(0, root.clone());
+        let source = hashed("film.mkv", "abc");
+        let analysed = root.join("ab").join("abc").join("subtitles");
+        std::fs::create_dir_all(&analysed).unwrap();
+        std::fs::write(
+            analysed.join("stream-3.srt"),
+            b"1\n00:00:01,000 --> 00:00:02,000\nY\n",
+        )
+        .unwrap();
+        let prepared = subtitles
+            .prepare(
+                &failing(),
+                &source,
+                &[
+                    (track("subrip"), SubtitleFormat::Srt),
+                    (track("subrip"), SubtitleFormat::WebVtt),
+                ],
+            )
+            .await;
+        assert!(prepared[0].pass.is_none());
+        assert!(prepared[0].bytes().await.unwrap().ends_with(b"Y\n"));
+        // Another format is converted from the file, as before.
+        assert!(prepared[1].pass.is_some());
     }
 
     #[test]
     fn pruning_removes_abandoned_passes_and_the_least_recently_read_past_the_budget() {
         let root = scratch();
-        let film = root.join("aa");
-        std::fs::create_dir(&film).unwrap();
+        let content = root.join("aa").join("aa00");
+        let film = content.join("converted");
+        std::fs::create_dir_all(&film).unwrap();
         for (name, age) in [("3.vtt", 300), ("4.vtt", 200), ("5.vtt", 100)] {
             std::fs::write(film.join(name), [0u8; 100]).unwrap();
             set_age(&film.join(name), age);
         }
-        // The oldest of all, and heavier than the budget: a translation stays.
-        let translation = film.join("3_ai_fr.srt");
-        std::fs::write(&translation, [0u8; 1000]).unwrap();
-        set_age(&translation, 400);
+        // The oldest of all, and heavier than the budget: a translation and what the analysis
+        // extracted stay.
+        for kept in ["translations", "subtitles"] {
+            std::fs::create_dir_all(content.join(kept)).unwrap();
+            let kept_file = content.join(kept).join("3_ai_fr.srt");
+            std::fs::write(&kept_file, [0u8; 1000]).unwrap();
+            set_age(&kept_file, 400);
+        }
         let gone = film.join(format!("{PARTIAL}x-0.vtt"));
         std::fs::write(&gone, b"half").unwrap();
         set_age(&gone, 100);
@@ -725,7 +829,9 @@ mod tests {
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .collect();
         left.sort();
-        assert_eq!(left, ["3_ai_fr.srt", "5.vtt"]);
+        assert_eq!(left, ["5.vtt"]);
+        assert!(content.join("translations").join("3_ai_fr.srt").exists());
+        assert!(content.join("subtitles").join("3_ai_fr.srt").exists());
 
         // Within the budget, a pass still writing is left alone.
         let running = film.join(format!("{PARTIAL}y-0.vtt"));

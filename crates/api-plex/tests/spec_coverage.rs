@@ -1,6 +1,6 @@
 //! Every operation the spec declares must resolve to a route.
 //!
-//! This is the cheapest high-value test in the project: it walks `docs/openapi.json` and
+//! This is the cheapest high-value test in the project: it walks `docs/plex/openapi.json` and
 //! checks that nothing answers `404`. A mistyped or forgotten path is otherwise found by a
 //! client months later, and the failure looks like "the app does not work" rather than "this
 //! route is missing".
@@ -76,7 +76,7 @@ fn catalog() -> (InMemoryLibrary, InMemoryMetadata) {
         kind: SectionKind::Movie,
         title: "Films".to_owned(),
         title_sort: None,
-        language: "fr-FR".to_owned(),
+        language: klapz_core::language::LanguageTag::parse("fr-FR").unwrap(),
         uuid: "00000000-0000-0000-0000-000000000001".to_owned(),
         created_at: 0,
         updated_at: 0,
@@ -178,8 +178,8 @@ fn substitute(parameter: &str) -> &'static str {
 }
 
 fn spec_operations() -> Vec<(Method, String)> {
-    let spec: Value =
-        serde_json::from_str(include_str!("../../../docs/openapi.json")).expect("the spec parses");
+    let spec: Value = serde_json::from_str(include_str!("../../../docs/plex/openapi.json"))
+        .expect("the spec parses");
     let paths = spec["paths"].as_object().expect("paths object");
 
     let mut operations = Vec::new();

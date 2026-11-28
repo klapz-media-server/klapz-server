@@ -25,8 +25,8 @@ pub use identity::identify;
 pub use loudness::loudness;
 pub use probe::{analysis_from_ffprobe, measure, probe};
 pub use subtitles::{
-    decode_teletext, extract_subtitles, is_image, is_teletext, is_text, StreamCopy, SubtitleFormat,
-    SubtitleTarget, SubtitleTrack,
+    decode_teletext, extract_subtitle, extract_subtitles, extract_subtitles_as, is_image,
+    is_teletext, is_text, StreamCopy, SubtitleFormat, SubtitleTarget, SubtitleTrack,
 };
 
 use crate::report;

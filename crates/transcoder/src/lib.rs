@@ -136,9 +136,11 @@ pub struct Config {
     /// Where sessions write their output. Emptied at startup, so it must be this server's
     /// alone: a second server sharing it would delete the files of the first one's streams.
     pub sessions_directory: PathBuf,
-    /// Where files' subtitles are kept once extracted, and their translations: kept across
-    /// restarts, the extractions within a budget.
-    pub subtitles_directory: PathBuf,
+    /// The server's extracts, by content hash (`{hash[..2]}/{hash}/`): the subtitles the
+    /// analysis extracted are read from there, and subtitles converted for a player
+    /// (`converted/`, within a budget) and translations (`translations/`, never pruned) kept
+    /// beside them.
+    pub extracts_directory: PathBuf,
 }
 
 impl Default for Config {
@@ -149,7 +151,7 @@ impl Default for Config {
             callback_base: "http://127.0.0.1:32500".to_owned(),
             fonts: None,
             sessions_directory: std::env::temp_dir().join("klapz-transcode"),
-            subtitles_directory: std::env::temp_dir().join("klapz-subtitles"),
+            extracts_directory: std::env::temp_dir().join("klapz-extracts"),
         }
     }
 }
@@ -176,10 +178,7 @@ impl Transcoder {
     pub fn new(config: Config) -> Self {
         Self {
             slots: Semaphore::new(MAX_CONCURRENT),
-            subtitles: subtitle::Subtitles::new(
-                MAX_EXTRACTIONS,
-                config.subtitles_directory.clone(),
-            ),
+            subtitles: subtitle::Subtitles::new(MAX_EXTRACTIONS, config.extracts_directory.clone()),
             tools: klapz_scanner::Tools {
                 ffmpeg: config.binary.clone(),
                 ffprobe: None,
