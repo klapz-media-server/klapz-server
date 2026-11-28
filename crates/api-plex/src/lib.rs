@@ -17,6 +17,7 @@ pub mod client;
 mod collections;
 mod common;
 pub mod container;
+mod detection;
 mod edit;
 pub mod error;
 mod extras;
@@ -155,6 +156,7 @@ pub fn router(state: PlexState) -> Router {
         .merge(people::router())
         .merge(tags::router())
         .merge(markers::router())
+        .merge(detection::router())
         .merge(extras::router())
         .merge(ultrablur::router())
         .merge(subtitles::router())

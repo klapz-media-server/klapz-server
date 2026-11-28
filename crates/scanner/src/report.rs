@@ -374,7 +374,7 @@ pub struct Loudness {
     pub true_peak: f64,
 }
 
-/// Chromaprint's raw fingerprint of the start of one audio track, as `fpcalc -raw` prints it.
+/// Chromaprint's raw fingerprint of one audio track from a point, as `fpcalc -raw` prints it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Fingerprint {
@@ -386,6 +386,32 @@ pub struct Fingerprint {
     /// One value every 4096 / 3 samples at 11,025 Hz, about 123.8 ms.
     pub item_duration_us: u64,
     pub values: Vec<u32>,
+}
+
+/// How sampled frames look, from a point to the end: what tells credits on a dark screen
+/// apart from the film. One sample every [`FrameSignals::interval_ms`], each the last key
+/// frame shown by then, scaled down to 320 pixels wide and read as 8-bit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameSignals {
+    pub track: u32,
+    pub interval_ms: u64,
+    pub samples: Vec<FrameSignal>,
+}
+
+/// One sampled frame, as ffmpeg's `signalstats` measures it: luma from 16 to 235 on a
+/// limited-range picture, saturation from 0.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameSignal {
+    /// From the start of the media.
+    pub at_ms: u64,
+    /// The luma a tenth of the picture is darker than.
+    pub luma_low: f64,
+    /// The luma a tenth of the picture is brighter than.
+    pub luma_high: f64,
+    pub luma_max: f64,
+    pub saturation_mean: f64,
 }
 
 /// Files written into the directory the caller gave, each named relative to it.

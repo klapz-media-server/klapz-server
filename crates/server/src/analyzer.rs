@@ -1,11 +1,12 @@
-//! Media analysis: ffprobe on one file, as a child of the server. How many run at once is the
-//! analysis queue's to bound (`core::scan::BackgroundAnalysis`), not this reader's.
+//! Media analysis: ffprobe and ffmpeg on one file, as children of the server. How many run at
+//! once is the analysis queue's and the detection's to bound (`core::scan::BackgroundAnalysis`,
+//! `core::detection::BackgroundDetection`), not this reader's.
 
 use std::time::Duration;
 
 use klapz_core::files::FileLocation;
 use klapz_core::scan::{AnalyzeError, MediaAnalyzer};
-use klapz_scanner::report::{Analysis, DeepAnalysis};
+use klapz_scanner::report::{Analysis, DeepAnalysis, Fingerprint, FrameSignals};
 use klapz_scanner::{ScanError, Tools};
 
 /// Past this, reading the headers is dropped and its process killed: the reference reads them
@@ -16,6 +17,11 @@ const HEADERS_TIMEOUT: Duration = Duration::from_secs(60);
 /// Past this, measuring the packets is dropped and its process killed: it reads the whole file,
 /// which a large one on a slow share takes minutes to.
 const MEASURE_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Past this, a read for intro or credits detection is dropped and its process killed: it
+/// decodes half an episode's sound, or a quarter of a film's key frames, which takes seconds
+/// on a local disk.
+const DETECTION_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// How long `ffprobe -version` may take at startup.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -69,6 +75,37 @@ impl MediaAnalyzer for MediaReader {
         )
         .await
         .map_err(|_| AnalyzeError::Failed(Box::new(TimedOut(MEASURE_TIMEOUT))))?
+        .map_err(analyze_error)
+    }
+
+    async fn fingerprint(
+        &self,
+        file: &FileLocation,
+        from_ms: u64,
+        length_ms: u64,
+    ) -> Result<Fingerprint, AnalyzeError> {
+        let FileLocation::Local(path) = file;
+        tokio::time::timeout(
+            DETECTION_TIMEOUT,
+            klapz_scanner::fingerprint(&self.tools, path, None, from_ms, Some(length_ms)),
+        )
+        .await
+        .map_err(|_| AnalyzeError::Failed(Box::new(TimedOut(DETECTION_TIMEOUT))))?
+        .map_err(analyze_error)
+    }
+
+    async fn frame_signals(
+        &self,
+        file: &FileLocation,
+        from_ms: u64,
+    ) -> Result<FrameSignals, AnalyzeError> {
+        let FileLocation::Local(path) = file;
+        tokio::time::timeout(
+            DETECTION_TIMEOUT,
+            klapz_scanner::frame_signals(&self.tools, path, from_ms),
+        )
+        .await
+        .map_err(|_| AnalyzeError::Failed(Box::new(TimedOut(DETECTION_TIMEOUT))))?
         .map_err(analyze_error)
     }
 }

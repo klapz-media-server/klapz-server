@@ -2,8 +2,9 @@
 //! a viewer bookmarks in it. What a player's "Skip intro" and "Skip credits" read.
 //!
 //! A marker has one of two owners. An intro, the credits and a commercial belong to the work:
-//! every viewer sees them, and only a library's editors change them. The reference finds them by
-//! analysis, which is out of scope here — they are imported, or set by hand. A bookmark belongs
+//! every viewer sees them, and only a library's editors change them. They are imported, set by
+//! hand, or found by [`crate::detection`] as the reference finds them by analysis; a detected
+//! marker carries its detection's `version`, one set by hand none. A bookmark belongs
 //! to one viewer, who alone sees and changes it. The reference keeps the two in separate tables;
 //! here the owner says which it is.
 //!

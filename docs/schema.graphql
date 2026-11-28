@@ -1676,6 +1676,88 @@ type DeleteUserPayload {
 }
 
 """
+Why `detectMarkers` was refused.
+"""
+enum DetectMarkersErrorCode {
+	"""
+	No item whose library the caller edits has this id.
+	"""
+	ITEM_NOT_FOUND
+	"""
+	Nothing finds this kind on this item: intros are a series', and only intros and credits
+	are found.
+	"""
+	NOT_DETECTED
+	"""
+	The server's or the library's `markers.*.enabled` setting is off.
+	"""
+	DETECTION_DISABLED
+}
+
+"""
+An item to look at again.
+"""
+input DetectMarkersInput {
+	"""
+	Echoed back in the payload, for the client to match the two.
+	"""
+	clientMutationId: String
+	"""
+	A film, an episode, a season or a series, as returned in its `id`; a season's or a
+	series' episodes are looked at, an episode with the rest of its season, which its
+	intro is found by. The caller must be an admin of its library or an owner.
+	"""
+	itemId: ID!
+	"""
+	`INTRO`, `CREDITS` or both; both when absent. Intros are found on series only.
+	"""
+	kinds: [MarkerKind!]
+	"""
+	Whether what detection or an import found is looked for again and replaced, rather
+	than only what failed. A marker set by hand is never replaced.
+	"""
+	force: Boolean! = false
+}
+
+"""
+What `detectMarkers` did.
+"""
+type DetectMarkersPayload {
+	"""
+	As given in the input.
+	"""
+	clientMutationId: String
+	"""
+	Whether detection was asked to look: false when refused, or when the item holds no
+	film or episode. It runs in the background; the item's `markers` change once it is
+	done.
+	"""
+	queued: Boolean!
+	"""
+	Why the request was refused. Empty on success.
+	"""
+	userErrors: [DetectMarkersUserError!]!
+}
+
+"""
+A request `detectMarkers` refused, and where in the input the reason lies.
+"""
+type DetectMarkersUserError {
+	"""
+	The path to the input field at fault.
+	"""
+	field: [String!]!
+	"""
+	What went wrong, for a person to read.
+	"""
+	message: String!
+	"""
+	What went wrong, for a program to branch on.
+	"""
+	code: DetectMarkersErrorCode!
+}
+
+"""
 A directory of the server.
 """
 type DirectoryEntry {
@@ -8373,6 +8455,18 @@ type Mutation {
 		input: UpdateLibrarySettingsInput!
 	): UpdateLibrarySettingsPayload!
 	"""
+	Asks for the intros or credits of a film, an episode, a season or a series to be
+	found again, in the background: what failed is tried again, and with `force` what was
+	found already, a marker set by hand aside. For the library's admins and the owners,
+	while the library's `markers.*.enabled` setting allows it (its own, else the server's).
+	"""
+	detectMarkers(
+		"""
+		The item, and what to look for.
+		"""
+		input: DetectMarkersInput!
+	): DetectMarkersPayload!
+	"""
 	Gives a user a role on a library, replacing the one it had. For the server's owners
 	only.
 	"""
@@ -12717,6 +12811,31 @@ type StreamObject {
 	The height of the picture sent, when known.
 	"""
 	height: Int
+	"""
+	The markers of what is played, as `Movie.markers` and `Episode.markers` list them: what
+	a player's "Skip intro" and "Skip credits" read, whatever the delivery. A conversion's
+	manifests carry the work's own as well — a DASH `EventStream` of scheme
+	`urn:klapz:marker`, HLS `EXT-X-DATERANGE`s of that class — for players that read them
+	there.
+	"""
+	markers(
+		"""
+		Return markers after this cursor.
+		"""
+		after: String,
+		"""
+		Return markers before this cursor.
+		"""
+		before: String,
+		"""
+		Return at most this many markers from the start of the range.
+		"""
+		first: Int,
+		"""
+		Return at most this many markers from the end of the range.
+		"""
+		last: Int
+	): MarkerConnection!
 }
 
 """

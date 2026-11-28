@@ -48,6 +48,8 @@ IMPLEMENTED = frozenset(
         "/library/metadata/{ids}",
         "/library/metadata/{ids}/marker",
         "/library/metadata/{ids}/marker/{marker}",
+        "/library/metadata/{ids}/intro",
+        "/library/metadata/{ids}/credits",
         "/library/metadata/{ids}/extras",
         "/library/metadata/{ids}/nearest",
         "/library/metadata/{ids}/tree",
@@ -379,9 +381,6 @@ DEFERRED_PATHS = (
     "/library/caches",
     "/indexes",
     "/intros",
-    # Intro and credits detection, run on one item; the markers it would write are imported.
-    "/metadata/{ids}/intro",
-    "/metadata/{ids}/credits",
 )
 
 ROW_RE = re.compile(

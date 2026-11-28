@@ -18,18 +18,18 @@ Implementation tracker for the 260 operations in `docs/plex/openapi.json` (Plex 
 
 | Status | Operations | Share |
 | --- | --: | --: |
-| `todo` | 3 | 1.2 % |
+| `todo` | 2 | 0.8 % |
 | `stub` | 56 | 21.5 % |
-| `partial` | 36 | 13.8 % |
+| `partial` | 39 | 15.0 % |
 | `done` | 134 | 51.5 % |
-| `deferred` | 31 | 11.9 % |
+| `deferred` | 29 | 11.2 % |
 | **Total** | **260** | |
 
 ## By domain
 
 | Domain | Operations | `done` | `partial` | `stub` | `todo` | `deferred` |
 | --- | --: | --: | --: | --: | --: | --: |
-| [Library](#library) | 85 | 28 | 18 | 19 | 2 | 18 |
+| [Library](#library) | 85 | 28 | 21 | 19 | 1 | 16 |
 | [Hubs](#hubs) | 15 | 5 | 3 | 7 | 0 | 0 |
 | [Content](#content) | 13 | 5 | 3 | 5 | 0 | 0 |
 | [Devices](#devices) | 13 | 13 | 0 | 0 | 0 | 0 |
@@ -102,12 +102,12 @@ Served, but absent from `docs/plex/openapi.json` and therefore from the counts a
 | `deferred` | `PUT` | `/library/metadata/{ids}/analyze` | admin | Analyze an item | scanner/analysis, separate binary |
 | `deferred` | `PUT` | `/library/metadata/{ids}/analyzeLoudness` | admin | Detect loudness of audio streams | scanner/analysis, separate binary |
 | `deferred` | `PUT` | `/library/metadata/{ids}/chapterThumbs` | admin | Generate thumbs of chapters for an item | scanner/analysis, separate binary |
-| `deferred` | `PUT` | `/library/metadata/{ids}/credits` | admin | Credit detect a metadata item | scanner/analysis, separate binary |
+| `partial` | `PUT` | `/library/metadata/{ids}/credits` | admin | Credit detect a metadata item | A film, an episode, a season or a series looked at again through `detectMarkers`, in the background, `200` at once; `force=1` replaces what detection or the import found, never a marker set by hand. A library whose detection is off answers `403`, as the reference's test libraries did. Credits are found from how the end of a file looks and from the sound a season's endings share, not by the reference's text detector, so they differ from its own. `manual` changes nothing. See plex/spec-gaps.md. |
 | `done` | `GET` | `/library/metadata/{ids}/extras` | user | Get an item's extras | The item's own extras, by position then id, for a film, a series, a season or an episode, through `Movie.extras` and its kin; `extraType` and `sort` change nothing, both container parameters window it; a list or an unknown id `404`, an extra's own `400`. Local extras as captured on the test libraries; the provider's trailers, which the reference lists only to a subscriber, as it looks each up. Artwork left out, as on items. See plex/spec-gaps.md. |
 | `done` | `POST` | `/library/metadata/{ids}/extras` | user | Add to an item's extras | Refused `403` after the reference's own checks (`404` for an unknown item, `400` without `url` or `title` and for an extra): its `url` is a path or an address to fetch, and no endpoint takes one. The reference answers `404` for every address measured. See plex/spec-gaps.md. |
 | `stub` | `GET` | `/library/metadata/{ids}/file` | user | Get a file from a metadata or media bundle |  |
 | `stub` | `PUT` | `/library/metadata/{ids}/index` | admin | Start BIF generation of an item |  |
-| `deferred` | `PUT` | `/library/metadata/{ids}/intro` | admin | Intro detect an item | scanner/analysis, separate binary |
+| `partial` | `PUT` | `/library/metadata/{ids}/intro` | admin | Intro detect an item | A season or a series compared again through `detectMarkers`, in the background, `200` at once; an episode answers `404`, as measured; `force=1` replaces what detection or the import found. The reference's comparison is in its binary: ours finds 99 % of its intros on its own stored fingerprints, a second apart at the median. `threshold` changes nothing. See plex/spec-gaps.md. |
 | `partial` | `POST` | `/library/metadata/{ids}/marker` | user | Create a marker | The caller's bookmark, through `addMarker`, with the rules measured on the reference's test libraries: `type=bookmark` by name, a required `startTimeOffset`, an optional end after it, `attributes[title]` and `[color]` kept; an identical span answers the bookmark already there. Gaps: any other `type` is a `400` (the work's intro and credits are written on the official API by the library's editors; the reference was not measured there), and a series or a season is a `400` where the reference keeps a bookmark. See plex/spec-gaps.md. |
 | `done` | `DELETE` | `/library/metadata/{ids}/marker/{marker}` | user | Delete a marker | The caller's bookmark, through `deleteMarker`: an empty `200`, `400` for another item's marker or one that is not a bookmark, `404` for one that does not exist, as measured. |
 | `done` | `PUT` | `/library/metadata/{ids}/marker/{marker}` | user | Edit a marker | The caller's bookmark, through `updateMarker`: `type` ignored, the end and the title kept when not given, `400` for another item's marker or a span ending before it starts, `404` for one that does not exist, as measured. |
@@ -160,8 +160,8 @@ Served, but absent from `docs/plex/openapi.json` and therefore from the counts a
 | `partial` | `GET` | `/library/sections/{sectionId}/firstCharacters` | user | Get list of first characters | Bucket sets and counts identical to the reference on four libraries. Folded first character, `#` for everything unlettered, percent-encoded keys. Singular form, absent from the spec — see plex/spec-gaps.md. |
 | `deferred` | `DELETE` | `/library/sections/{sectionId}/indexes` | admin | Delete section indexes | scanner/analysis, separate binary |
 | `deferred` | `DELETE` | `/library/sections/{sectionId}/intros` | admin | Delete section intro markers | scanner/analysis, separate binary |
-| `partial` | `GET` | `/library/sections/{sectionId}/prefs` | user | Get section prefs | The two settings Plex Web looks up by name, at their defaults; identical to the reference on those. The other 15 or 16 are about scanning and matching. |
-| `todo` | `PUT` | `/library/sections/{sectionId}/prefs` | admin | Set section prefs |  |
+| `partial` | `GET` | `/library/sections/{sectionId}/prefs` | user | Get section prefs | The two settings Plex Web looks up by name, at their defaults; identical to the reference on those. Then `enableCreditsMarkerGeneration`, and `enableIntroMarkerGeneration` for a series library, from `Library.settings`, labelled as in the reference's binary. The other 15 or 16 are about scanning and matching. |
+| `partial` | `PUT` | `/library/sections/{sectionId}/prefs` | admin | Set section prefs | `enableIntroMarkerGeneration` and `enableCreditsMarkerGeneration`, through `updateLibrarySettings`, for the owners; `hidden` and `includeAdultContent` at their defaults accepted; any other setting `501`, nothing changed. |
 | `done` | `DELETE` | `/library/sections/{sectionId}/refresh` | admin | Cancel section refresh | `cancelLibraryScan`: the running scan stops after its current file; `200` whether one was running or not. |
 | `done` | `POST` | `/library/sections/{sectionId}/refresh` | admin | Refresh section | `scanLibrary`: answers `200` at once and scans in the background (the reference's `GET` too), a running scan coalesces the request, `force=1` changes nothing (a metadata refresh there, without an agent here), `path=` is `403`: no endpoint takes a path. |
 | `done` | `GET` | `/library/sections/{sectionId}/sorts` | user | Get a section sorts | One type's `Sort` list from the `Meta` block, unmarked: 9 of 9 on a film library, 7 of 8, 1 of 2 and 6 of 7 on a series' types, the reference's entries attribute for attribute. |

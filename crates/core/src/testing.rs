@@ -4078,6 +4078,14 @@ pub struct RecordedScans {
     /// The files a test says cannot be read yet, and those a player had read.
     pub unread: std::sync::Mutex<Vec<crate::ids::PartId>>,
     pub read_now: std::sync::Mutex<Vec<crate::ids::PartId>>,
+    /// What detection was asked for: the item, the kinds, whether forced.
+    pub detections: std::sync::Mutex<
+        Vec<(
+            crate::ids::RatingKey,
+            Vec<crate::detection::DetectionKind>,
+            bool,
+        )>,
+    >,
     /// How many times a setting of the analysis was said to change.
     pub settings_changes: std::sync::atomic::AtomicUsize,
 }
@@ -4150,6 +4158,20 @@ impl crate::scan::ScanControl for RecordedScans {
 
     fn files(&self) -> &dyn crate::files::LibraryFiles {
         &self.directories
+    }
+
+    async fn detect_markers(
+        &self,
+        _section: SectionId,
+        item: crate::ids::RatingKey,
+        kinds: &[crate::detection::DetectionKind],
+        force: bool,
+    ) -> Result<bool, crate::detection::DetectionError> {
+        self.detections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((item, kinds.to_vec(), force));
+        Ok(true)
     }
 }
 

@@ -14,6 +14,7 @@ pub mod collection;
 pub mod common;
 pub mod completion;
 pub mod credited;
+pub mod detection;
 pub mod edit;
 pub mod extra;
 pub mod files;

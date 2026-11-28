@@ -52,7 +52,8 @@ paths:
 - **Collections** are a library's: read by its readers, changed by its admins and owners; named
   by their own title; listed by `type=18` and `/collections`, never mixed into `/all`.
 - **Markers**: the work's (intro, credits) for library admins and owners, bookmarks for their
-  keeper only; published to every reader. No detection yet.
+  keeper only; published to every reader, where the reference publishes its analysis' only to a
+  subscriber. Imported, set by hand, or detected (rule `detection`).
 - **Edits** (`updateMovie`…): library admins and owners, per-field locks in `item_field_lock`; a
   title edit goes through `db::write::update_item` so the indexes follow.
 - Measured behaviors of each Plex route: `docs/plex/spec-gaps.md`.

@@ -24,6 +24,7 @@ paths:
   follow the server again. Owners only (`Library.settings`, `isInherited`, `serverValue`); a
   server-only setting is refused there (`SERVER_ONLY`).
 - `analysis.*` switches and sizes the analysis' tasks (see the scan rule).
+- `markers.*` switches intro and credits detection and sizes it (see the detection rule).
 - Read at every use, so a change applies without restart. A child process gets the engine's own
   type, never the stored text.
 - What is needed before the database is readable (bind address, database URL, secrets,

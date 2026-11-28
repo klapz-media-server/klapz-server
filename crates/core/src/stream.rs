@@ -6,6 +6,7 @@
 //! player hands those addresses to components that never see the account.
 
 use crate::language::LanguageTag;
+use crate::marker::Marker;
 use crate::metadata::MediaStream;
 use crate::playback::{PlaybackOutput, StreamDecision};
 use crate::sidecar::{SidecarError, SidecarSource};
@@ -211,6 +212,9 @@ pub struct StreamOrder {
     /// The text formats the player draws subtitles in, by preference; empty when it named none.
     pub subtitle_formats: Vec<SubtitleFormat>,
     pub position_ms: i64,
+    /// The work's intros, credits and advertisements, which a conversion's manifests announce
+    /// on its timeline for a player to skip; bookmarks are the viewer's and stay out of them.
+    pub markers: Vec<Marker>,
     /// The chapters the manifest signals, each protocol its own way: Apple's session data in
     /// HLS, SCTE-35 events in DASH. Empty, it signals none.
     pub chapters: Vec<StreamChapter>,

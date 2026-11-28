@@ -1770,6 +1770,58 @@ async fn starting_a_stream_hands_out_its_address_and_records_its_session() {
 }
 
 #[tokio::test]
+async fn a_stream_carries_the_markers_of_what_it_plays_and_the_engine_the_works_own() {
+    use klapz_core::marker::{Marker, MarkerKind};
+    let marker = |id: i64, kind, owner: Option<i64>| Marker {
+        id: klapz_core::MarkerId::new(id),
+        item: RatingKey::new(577_986),
+        kind,
+        owner: owner.map(klapz_core::UserId::new),
+        start_ms: 5_418_000,
+        end_ms: Some(5_978_000),
+        is_final: kind == MarkerKind::Credits,
+        version: Some(1),
+        title: None,
+        color: None,
+    };
+    let (version, file, tracks) = soul_media();
+    let engine = Arc::new(klapz_core::testing::StubStreams::default());
+    let schema = serving(
+        Arc::clone(&engine),
+        InMemoryMetadata::new(vec![item(577_986, 4, ItemKind::Movie, "Soul", None)])
+            .with_media(vec![version], vec![file], tracks)
+            .with_markers(vec![
+                marker(1, MarkerKind::Credits, None),
+                marker(2, MarkerKind::Bookmark, Some(1000)),
+            ]),
+    );
+    let request = as_owner(
+        r"mutation Start($input: StartStreamInput!) {
+          startStream(input: $input) {
+            stream { markers { nodes { kind startMs endMs final } } }
+          }
+        }",
+    )
+    .variables(async_graphql::Variables::from_json(serde_json::json!({
+        "input": { "file": GlobalId::encode("MediaFile", 910) },
+    })));
+    let response = schema.execute(request).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = serde_json::to_value(response.data).unwrap();
+    assert_eq!(
+        data["startStream"]["stream"]["markers"]["nodes"],
+        serde_json::json!([
+            { "kind": "CREDITS", "startMs": 5_418_000, "endMs": 5_978_000, "final": true },
+            { "kind": "BOOKMARK", "startMs": 5_418_000, "endMs": 5_978_000, "final": false },
+        ])
+    );
+    // The manifests announce the work's markers only: a bookmark is the viewer's.
+    let orders = engine.started.lock().unwrap();
+    let announced: Vec<MarkerKind> = orders[0].markers.iter().map(|m| m.kind).collect();
+    assert_eq!(announced, [MarkerKind::Credits]);
+}
+
+#[tokio::test]
 async fn text_subtitles_need_a_format_the_player_reads() {
     let engine = Arc::new(klapz_core::testing::StubStreams::default());
     let schema = streamable(Arc::clone(&engine));
