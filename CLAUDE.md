@@ -85,14 +85,14 @@ Each comes from the repo owner and is not renegotiated without them.
 
 ### Architecture
 
-- **Layers: `db` → `core` → `api` (GraphQL) → `api-plex` / `api-jellyfin`.** `core` declares
+- **Layers: `db` → `core` → `api` (GraphQL) → `api-plex` / `api-jellyfin` / `api-mcp`.** `core` declares
   the storage ports and knows nothing of HTTP or GraphQL; `db` implements them; `api` depends
   on `core` only; adapters on `api` only, never on `db` or the ports. `transcoder` is to media
   what `api` is to data; `scanner` runs ffprobe/ffmpeg-plex; `server` wires everything and owns
   HTTP authentication.
 - **GraphQL at `/graphql` is the official API, and the adapters' only data source.** Every
-  adapter handler runs a query in process. Nothing reaches Plex or Jellyfin that GraphQL does
-  not serve.
+  adapter handler runs a query in process. Nothing reaches Plex, Jellyfin or MCP that GraphQL
+  does not serve.
 - **No domain logic in a binding**; no service layer above the ports. Domain rules live in
   `core` (`core::access` for rights, applied by the schema).
 - **A filter we cannot honor is refused, never dropped** (`501`). Silence is for what we were

@@ -151,6 +151,9 @@ pub enum ExtensionType {
     Plex,
     /// The Jellyfin server API.
     Jellyfin,
+    /// The Model Context Protocol, at `/mcp`: an assistant's client reading the schema and
+    /// running queries and mutations as the user, signed in through OAuth.
+    Mcp,
 }
 
 impl From<Extension> for ExtensionType {
@@ -158,6 +161,7 @@ impl From<Extension> for ExtensionType {
         match extension {
             Extension::Plex => Self::Plex,
             Extension::Jellyfin => Self::Jellyfin,
+            Extension::Mcp => Self::Mcp,
         }
     }
 }
@@ -167,6 +171,7 @@ impl From<ExtensionType> for Extension {
         match extension {
             ExtensionType::Plex => Self::Plex,
             ExtensionType::Jellyfin => Self::Jellyfin,
+            ExtensionType::Mcp => Self::Mcp,
         }
     }
 }
@@ -314,8 +319,9 @@ impl UserExtensionObject {
             .map(AccountLinkObject))
     }
 
-    /// The devices signed in through this connection with the user's password, each holding a
-    /// token of its own: Jellyfin's clients. The latest sign-in first; empty for Plex.
+    /// The devices holding a token of their own on this connection: Jellyfin's clients signed
+    /// in with the user's password, the MCP clients the user approved (`deviceName` the
+    /// client's, `client` the host it was sent back to). The latest first; empty for Plex.
     async fn devices(&self, context: &Context<'_>) -> Result<Vec<ExtensionDeviceObject>> {
         Ok(repository(context)?
             .devices(self.0.user, self.0.extension)

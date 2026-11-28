@@ -307,6 +307,7 @@ async fn start() -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn(sweep);
     let app = klapz_api_plex::router(plex_state)
         .merge(jellyfin_surface(&schema, &sign_in, jellyfin_artwork))
+        .merge(klapz_api_mcp::router(schema.clone(), Arc::clone(&sign_in))?)
         .merge(graphql::router(schema, Arc::clone(&sign_in)))
         .merge(admin::router())
         .merge(streams::router(sessions.clone()))
