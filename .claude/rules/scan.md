@@ -92,7 +92,7 @@ reads is `.plexignore` (`MAX_IGNORE_FILE`).
   stream's `index` (`track_rows`).
 - What ffprobe states as printed is kept beside Plex's reading (`stated`), for Jellyfin.
 - A chapter keeps its title in every language its file names it (`item_chapter_title`,
-  migration `m0053`), read from ffmpeg-plex's `title-{language}` tags, normalized as a track's
+  migration `m0054`), read from ffmpeg-plex's `title-{language}` tags, normalized as a track's
   language and cleared a language at a time as numbered titles are; published as
   `Chapter.titles` and in Apple's chapter document. `Chapter.title`, Plex's `tag` and
   Jellyfin's `Name` keep the reference's one title (`docs/plex/scanner/analysis.md`, *Chapters*).

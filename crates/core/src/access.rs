@@ -42,6 +42,9 @@ pub enum LibraryRole {
 pub enum Extension {
     Plex,
     Jellyfin,
+    /// The Model Context Protocol, through which an assistant's client runs the official API
+    /// as the user.
+    Mcp,
 }
 
 impl Extension {
@@ -58,7 +61,7 @@ impl Extension {
     /// then pairing its plex.tv account.
     #[must_use]
     pub const fn connected_by_its_user(self) -> bool {
-        matches!(self, Self::Jellyfin)
+        matches!(self, Self::Jellyfin | Self::Mcp)
     }
 }
 
@@ -166,6 +169,17 @@ pub struct SignedInDevice {
     pub signed_in_at: i64,
 }
 
+/// What spending a refresh token did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rotation {
+    /// The grant now holds the replacement.
+    Rotated { user: UserId, grant: String },
+    /// The token was one spent already: its grant is forgotten.
+    Reused,
+    /// No grant of this client holds the token, or it waited too long.
+    Unknown,
+}
+
 /// A user's connection tied to an account on the extension's own service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountLink {
@@ -262,6 +276,13 @@ pub fn new_token() -> String {
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     )
+}
+
+/// An id for a device the server names itself, having no client to choose one: an MCP
+/// client's grant.
+#[must_use]
+pub fn new_device_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 /// Forty hexadecimal digits, the shape of a Plex machine identifier. Stable once stored: clients
@@ -504,6 +525,45 @@ pub trait AccessRepository: Send + Sync + std::fmt::Debug {
         device_id: &str,
     ) -> Result<bool, AccessError>;
 
+    /// Opens an OAuth grant on a user's connection: a device whose token is a refresh token,
+    /// bound to the client it was issued to.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::NotConnected`] when the connection is missing or switched off, or a
+    /// storage failure.
+    async fn open_grant(
+        &self,
+        user: UserId,
+        extension: Extension,
+        device: &ExtensionDevice,
+        client_digest: &str,
+        token_digest: &str,
+        now: i64,
+    ) -> Result<(), AccessError>;
+
+    /// Spends a grant's refresh token for its replacement, in one step: the token must be the
+    /// client's, current, and last issued at `issued_after` or later. A token found as the one
+    /// a grant replaced forgets that grant; an expired one is forgotten too.
+    async fn rotate_grant(
+        &self,
+        extension: Extension,
+        client_digest: &str,
+        token_digest: &str,
+        replacement_digest: &str,
+        issued_after: i64,
+        now: i64,
+    ) -> Result<Rotation, AccessError>;
+
+    /// What one of a user's devices opens, if it still exists, its connection is on and its
+    /// user active.
+    async fn device_grant(
+        &self,
+        extension: Extension,
+        user: UserId,
+        device_id: &str,
+    ) -> Result<Option<Grant>, AccessError>;
+
     /// What a token opens, if it is one an extension's device was given, its connection is on
     /// and its user active.
     async fn grant(
@@ -647,6 +707,7 @@ mod tests {
     #[test]
     fn only_jellyfin_clients_sign_in_with_a_password() {
         assert!(Extension::Jellyfin.signs_in_with_password());
+        assert!(!Extension::Mcp.signs_in_with_password());
         assert!(!Extension::Plex.signs_in_with_password());
     }
 

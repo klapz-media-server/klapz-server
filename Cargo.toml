@@ -1,10 +1,10 @@
 [workspace]
-members = ["crates/core", "crates/db", "crates/api", "crates/transcoder", "crates/api-plex", "crates/api-jellyfin", "crates/server", "crates/scanner", "crates/agents"]
+members = ["crates/core", "crates/db", "crates/api", "crates/transcoder", "crates/api-plex", "crates/api-jellyfin", "crates/api-mcp", "crates/server", "crates/scanner", "crates/agents"]
 resolver = "2"
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.88"
 license = "MIT"
 
 [workspace.dependencies]
@@ -13,6 +13,7 @@ klapz-db = { path = "crates/db" }
 klapz-api = { path = "crates/api" }
 klapz-api-plex = { path = "crates/api-plex" }
 klapz-api-jellyfin = { path = "crates/api-jellyfin" }
+klapz-api-mcp = { path = "crates/api-mcp" }
 klapz-transcoder = { path = "crates/transcoder" }
 klapz-agents = { path = "crates/agents" }
 klapz-scanner = { path = "crates/scanner", default-features = false }

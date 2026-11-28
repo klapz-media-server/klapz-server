@@ -1,7 +1,7 @@
 use sea_orm::entity::prelude::*;
 
 /// A chapter's title in one language, the chapter named by its item and position as
-/// `item_chapter` keys it. See `migration::m0053_chapter_title`.
+/// `item_chapter` keys it. See `migration::m0054_chapter_title`.
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "item_chapter_title")]
 pub struct Model {
