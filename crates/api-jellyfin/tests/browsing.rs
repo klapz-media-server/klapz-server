@@ -240,6 +240,44 @@ async fn an_episode_is_listed_by_season_number_too() {
 }
 
 #[tokio::test]
+async fn a_chapter_titled_in_several_languages_keeps_one_name() {
+    use klapz_core::chapter::{Chapter, ChapterTitle, StatedChapter};
+    let title = |language: &str, title: &str| ChapterTitle {
+        language: language.to_owned(),
+        title: title.to_owned(),
+    };
+    // As a scan stores a Matroska chapter with a display in French and one in German, the
+    // last one's string standing as its title.
+    let chapter = Chapter {
+        id: klapz_core::ChapterId::new(1),
+        item: klapz_core::ids::RatingKey::new(DOODLEBUG),
+        index: 1,
+        start_ms: 0,
+        end_ms: 60_000,
+        title: Some("Anfang".to_owned()),
+        titles: vec![title("de", "Anfang"), title("fr", "Ouverture")],
+        image_version: None,
+        stated: StatedChapter {
+            title: Some("Anfang".to_owned()),
+            start_us: Some(0),
+        },
+    };
+    let harness = Harness::with_chapters(vec![chapter]).await;
+    let token = harness.token().await;
+    let film = harness
+        .get(
+            &format!("/jellyfin/Items/{}", jellyfin_id("Item", DOODLEBUG)),
+            &token,
+        )
+        .await
+        .json();
+    // Jellyfin names a chapter once: the title the reference keeps, whatever the language.
+    assert_eq!(film["Chapters"].as_array().map(Vec::len), Some(1));
+    assert_eq!(film["Chapters"][0]["Name"], "Anfang");
+    assert!(!film["Chapters"].to_string().contains("Ouverture"));
+}
+
+#[tokio::test]
 async fn a_film_looked_up_carries_every_field_and_its_media_as_the_reference() {
     let harness = Harness::new().await;
     let token = harness.token().await;

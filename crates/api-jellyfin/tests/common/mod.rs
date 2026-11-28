@@ -507,12 +507,32 @@ impl Harness {
     /// `bob`, given the same, connected through Plex only; `carol`, whose Jellyfin connection
     /// was switched off; `owner`, an owner connected through Jellyfin. All with one password.
     pub async fn new() -> Self {
-        Self::with_items(items(), klapz_core::metadata::FileAnalysis::Complete).await
+        Self::with_items(
+            items(),
+            klapz_core::metadata::FileAnalysis::Complete,
+            Vec::new(),
+        )
+        .await
     }
 
     /// The same, the film's file found by a scan and not read yet.
     pub async fn with_film_unread() -> Self {
-        Self::with_items(items(), klapz_core::metadata::FileAnalysis::Pending).await
+        Self::with_items(
+            items(),
+            klapz_core::metadata::FileAnalysis::Pending,
+            Vec::new(),
+        )
+        .await
+    }
+
+    /// The same, with these chapters.
+    pub async fn with_chapters(chapters: Vec<klapz_core::chapter::Chapter>) -> Self {
+        Self::with_items(
+            items(),
+            klapz_core::metadata::FileAnalysis::Complete,
+            chapters,
+        )
+        .await
     }
 
     /// The same, with the episode released at this time.
@@ -523,12 +543,18 @@ impl Harness {
                 item.released_on = Some(at);
             }
         }
-        Self::with_items(items, klapz_core::metadata::FileAnalysis::Complete).await
+        Self::with_items(
+            items,
+            klapz_core::metadata::FileAnalysis::Complete,
+            Vec::new(),
+        )
+        .await
     }
 
     async fn with_items(
         items: Vec<MetadataItem>,
         film: klapz_core::metadata::FileAnalysis,
+        chapters: Vec<klapz_core::chapter::Chapter>,
     ) -> Self {
         let access = Arc::new(InMemoryAccess::default());
         let hash = klapz_core::account::hash_password(PASSWORD).unwrap();
@@ -592,7 +618,11 @@ impl Harness {
         let schema = build_schema(ApiContext {
             capabilities: ServerCapabilities::new(ServerIdentity::new(MACHINE, "0.1.0"), 0),
             library: Arc::new(library),
-            metadata: Arc::new(metadata(items.clone(), film).with_collections(&collections)),
+            metadata: Arc::new(
+                metadata(items.clone(), film)
+                    .with_chapters(chapters)
+                    .with_collections(&collections),
+            ),
             playback: Arc::new(klapz_core::testing::InMemoryPlayback::default()),
             play_queues: Arc::new(klapz_core::testing::InMemoryPlayQueues::default()),
             playlists: Arc::new(klapz_core::testing::InMemoryPlaylists::new(items)),

@@ -48,9 +48,22 @@ pub struct Chapter {
     pub end_ms: i64,
     /// `None` when the file names none, or only numbers them.
     pub title: Option<String>,
+    /// Its title in each language the file names it, by language: a Matroska chapter carries
+    /// one per language, of which the reference keeps the last as `title`, without its
+    /// language. Empty for a file that states no language, and for every imported chapter.
+    pub titles: Vec<ChapterTitle>,
     /// The version whose frame the reference drew as the chapter's image, when it drew one.
     pub image_version: Option<MediaId>,
     pub stated: StatedChapter,
+}
+
+/// A chapter's title in one language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChapterTitle {
+    /// As a track's: two letters where the language has them (`fr`), else the tag as written
+    /// (`de-1901`, `pt-BR`).
+    pub language: String,
+    pub title: String,
 }
 
 /// What a scanned file states of a chapter, beside the reference's reading above.
