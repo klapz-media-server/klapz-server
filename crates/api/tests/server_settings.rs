@@ -67,7 +67,8 @@ query Settings($namespace: String) {
   server {
     settings(namespace: $namespace) {
       nodes {
-        key kind value defaultValue isDefault choices minimum maximum updatedAt
+        key kind value defaultValue isDefault choices minimum maximum decimalMinimum
+        decimalMaximum allowsEmpty advanced updatedAt
         updatedBy { username }
       }
     }
@@ -88,6 +89,40 @@ fn preset(value: Option<&str>) -> Value {
 }
 
 #[tokio::test]
+async fn a_decimal_setting_states_its_bounds_and_whether_it_may_be_empty() {
+    let access = InMemoryAccess::default();
+    let owner = access.add_user("owner", ServerRole::Owner).unwrap();
+    let schema = schema(access);
+
+    let data = run(
+        &schema,
+        caller(&owner),
+        SETTINGS,
+        json!({ "namespace": "transcoder.tone_mapping.parameter" }),
+    )
+    .await;
+    assert_eq!(
+        data["server"]["settings"]["nodes"],
+        json!([{
+            "key": "transcoder.tone_mapping.parameter",
+            "kind": "DECIMAL",
+            "value": "",
+            "defaultValue": "",
+            "isDefault": true,
+            "choices": null,
+            "minimum": null,
+            "maximum": null,
+            "decimalMinimum": 0.0,
+            "decimalMaximum": 100.0,
+            "allowsEmpty": true,
+            "advanced": true,
+            "updatedAt": null,
+            "updatedBy": null,
+        }])
+    );
+}
+
+#[tokio::test]
 async fn an_owner_reads_every_setting_with_its_default_in_force() {
     let access = InMemoryAccess::default();
     let owner = access.add_user("owner", ServerRole::Owner).unwrap();
@@ -100,13 +135,25 @@ async fn an_owner_reads_every_setting_with_its_default_in_force() {
         .iter()
         .map(|setting| setting["key"].as_str().unwrap())
         .collect();
-    assert_eq!(keys, ["general.public_url", "transcoder.h264.preset"]);
+    assert_eq!(
+        keys,
+        [
+            "general.public_url",
+            "transcoder.h264.preset",
+            "transcoder.tone_mapping.algorithm",
+            "transcoder.tone_mapping.desaturation",
+            "transcoder.tone_mapping.enabled",
+            "transcoder.tone_mapping.parameter",
+            "transcoder.tone_mapping.peak",
+            "transcoder.tone_mapping.range",
+        ]
+    );
 
     let data = run(
         &schema,
         caller(&owner),
         SETTINGS,
-        json!({ "namespace": "transcoder" }),
+        json!({ "namespace": "transcoder.h264" }),
     )
     .await;
     assert_eq!(
@@ -123,6 +170,10 @@ async fn an_owner_reads_every_setting_with_its_default_in_force() {
             ],
             "minimum": null,
             "maximum": null,
+            "decimalMinimum": null,
+            "decimalMaximum": null,
+            "allowsEmpty": false,
+            "advanced": false,
             "updatedAt": null,
             "updatedBy": null,
         }])
@@ -130,8 +181,9 @@ async fn an_owner_reads_every_setting_with_its_default_in_force() {
 
     for (namespace, count) in [
         ("general", 1),
-        ("transcoder", 1),
+        ("transcoder", 7),
         ("transcoder.h264", 1),
+        ("transcoder.tone_mapping", 6),
         ("transcode", 0),
     ] {
         let data = run(

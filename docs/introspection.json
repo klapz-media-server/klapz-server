@@ -23980,7 +23980,7 @@
             },
             {
               "name": "value",
-              "description": "The value in force, in its canonical form: a choice as listed, a number in decimal,\n`true` or `false`.",
+              "description": "The value in force, in its canonical form: a choice as listed, a number in decimal,\n`true` or `false`; empty for none where the kind allows it.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -24066,6 +24066,62 @@
                 "kind": "SCALAR",
                 "name": "Int64",
                 "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "decimalMinimum",
+              "description": "The least value a `DECIMAL` takes. Null for another kind.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "Float",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "decimalMaximum",
+              "description": "The greatest value a `DECIMAL` takes. Null for another kind.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "Float",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "allowsEmpty",
+              "description": "Whether the empty value is one it takes, meaning none: an `ADDRESS`, and some\n`DECIMAL`s.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "advanced",
+              "description": "Tuning most owners never need, which a client shows only when asked; its default is\nthe recommended value.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
               },
               "isDeprecated": false,
               "deprecationReason": null
@@ -24305,6 +24361,12 @@
             {
               "name": "INTEGER",
               "description": "A whole number between `minimum` and `maximum`, both included.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "DECIMAL",
+              "description": "A number between `decimalMinimum` and `decimalMaximum`, both included, written in\ndecimal without exponent: `0`, `0.5`. Empty for none when `allowsEmpty`.",
               "isDeprecated": false,
               "deprecationReason": null
             },
@@ -27130,6 +27192,20 @@
                 }
               },
               "defaultValue": null
+            },
+            {
+              "name": "hdr",
+              "description": "The player displays HDR (PQ, HLG): HDR video reaches it as it is. Left false, HDR video\nis converted and tone-mapped to SDR for it, unless an owner turned that off\n(`transcoder.tone_mapping.enabled`).",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              },
+              "defaultValue": "false"
             },
             {
               "name": "quality",

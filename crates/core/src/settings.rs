@@ -92,7 +92,9 @@ pub const PUBLIC_URL: SettingDefinition = SettingDefinition {
     key: "general.public_url",
     kind: SettingKind::Address,
     default: "",
-    description: "The address the server is reached at from outside its network, such as a                   domain or a tunnel leading to it: `https://media.example.com`. Empty when the                   server is only reached at the addresses it listens on.",
+    description: "The address the server is reached at from outside its network, such as a \
+                  domain or a tunnel leading to it: `https://media.example.com`. Empty when the \
+                  server is only reached at the addresses it listens on.",
     advanced: false,
 };
 
@@ -696,8 +698,16 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            keys(settings(&repository, Some("transcoder")).await.unwrap()),
+            keys(
+                settings(&repository, Some("transcoder.h264"))
+                    .await
+                    .unwrap()
+            ),
             [H264_PRESET.key]
+        );
+        assert_eq!(
+            keys(settings(&repository, Some("transcoder")).await.unwrap()).len(),
+            7
         );
         assert!(settings(&repository, Some("transcode"))
             .await

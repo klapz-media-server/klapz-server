@@ -2609,7 +2609,9 @@ mod tests {
         let at = |flag: &str| args.iter().position(|arg| arg == flag).unwrap();
         assert_eq!(
             args[at("-filter_complex") + 1],
-            "[0:5]scale=w=1920:h=1080:force_divisible_by=4[0];             [0]format=p010le,tonemap=tonemap=hable:desat=0,format=pix_fmts=yuv420p|nv12[1];             [0:3]scale=1920:1080[2];[1][2]overlay[3]"
+            "[0:5]scale=w=1920:h=1080:force_divisible_by=4[0];\
+             [0]format=p010le,tonemap=tonemap=hable:desat=0,format=pix_fmts=yuv420p|nv12[1];\
+             [0:3]scale=1920:1080[2];[1][2]overlay[3]"
         );
         assert!(args.join(" ").contains("osr=48000[4] -map [4]"));
         assert!(!asked.produces_the_same_as(&burned(1.0)));

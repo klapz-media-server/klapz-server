@@ -8298,7 +8298,7 @@ type ServerSetting {
 	kind: ServerSettingKind!
 	"""
 	The value in force, in its canonical form: a choice as listed, a number in decimal,
-	`true` or `false`.
+	`true` or `false`; empty for none where the kind allows it.
 	"""
 	value: String!
 	"""
@@ -8322,6 +8322,24 @@ type ServerSetting {
 	The greatest value an `INTEGER` takes. Null for another kind.
 	"""
 	maximum: Int64
+	"""
+	The least value a `DECIMAL` takes. Null for another kind.
+	"""
+	decimalMinimum: Float
+	"""
+	The greatest value a `DECIMAL` takes. Null for another kind.
+	"""
+	decimalMaximum: Float
+	"""
+	Whether the empty value is one it takes, meaning none: an `ADDRESS`, and some
+	`DECIMAL`s.
+	"""
+	allowsEmpty: Boolean!
+	"""
+	Tuning most owners never need, which a client shows only when asked; its default is
+	the recommended value.
+	"""
+	advanced: Boolean!
 	"""
 	When an owner last chose its value. Null while the default is in force.
 	"""
@@ -8411,6 +8429,11 @@ enum ServerSettingKind {
 	A whole number between `minimum` and `maximum`, both included.
 	"""
 	INTEGER
+	"""
+	A number between `decimalMinimum` and `decimalMaximum`, both included, written in
+	decimal without exponent: `0`, `0.5`. Empty for none when `allowsEmpty`.
+	"""
+	DECIMAL
 	"""
 	`true` or `false`.
 	"""
@@ -9407,6 +9430,12 @@ input StartStreamInput {
 	as it is, for a player that asks for a copy only of what it decodes.
 	"""
 	videoCodecs: [String!]
+	"""
+	The player displays HDR (PQ, HLG): HDR video reaches it as it is. Left false, HDR video
+	is converted and tone-mapped to SDR for it, unless an owner turned that off
+	(`transcoder.tone_mapping.enabled`).
+	"""
+	hdr: Boolean! = false
 	"""
 	How the quality follows the link.
 	"""

@@ -413,7 +413,8 @@ async fn report_tone_mapping(transcoder: Arc<klapz_transcoder::Transcoder>) {
         tracing::info!("the transcoder tone-maps PQ and HLG video to SDR");
     } else {
         tracing::warn!(
-            "the transcoder has no zscale: PQ video is tone-mapped to SDR, HLG video goes to              SDR players as it is"
+            "the transcoder has no zscale: PQ video is tone-mapped to SDR, HLG video goes to SDR \
+             players as it is"
         );
     }
 }
