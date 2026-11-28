@@ -1568,6 +1568,10 @@ chapter of that title — eight chapters of one film all `id="76"`, the untitled
 chapter's own number, which `filter` repeats; `Chapter` is a node on the official API. The
 image address is published as imported and answers `501`: no chapter image is stored here.
 
+**Divergence, on the official API only.** A Matroska chapter's title in each of its languages is
+stored and published as `Chapter.titles` (`docs/plex/scanner/analysis.md`, *Chapters*); `tag`
+keeps the one title the reference keeps, the last display's.
+
 ### A series' theme music
 
 **Where the reference finds one.** Two agents, read in its plug-ins and its database. Its
