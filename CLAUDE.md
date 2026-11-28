@@ -58,7 +58,8 @@ without them saying so.
   H.264's sequence header, Matroska's declared languages) and Chromaprint are patches and build
   options of ffmpeg-plex, so no parser of a file's bytes runs in the server's address space.
   `klapz-scanner` is the library that runs them and reads their output. The endpoints of matching and
-  of analysis on demand stay `deferred` in `docs/ENDPOINTS.md` until they exist. How Plex does
+  of analysis on demand stay `deferred` in `docs/ENDPOINTS.md` until they exist; intro and credits
+  detection's exist (`PUT …/intro`, `…/credits`). How Plex does
   each part is in `docs/scanner/` (`discovery.md`, `matching.md`, `analysis.md`).
 - **No feature behind a paywall.** No Plex Pass, no Plex Ninja: everything Plex reserves for a
   subscription (hardware transcoding, sync, skip intro, Live TV/DVR, loudness analysis…) ships in
@@ -189,6 +190,27 @@ without them saying so.
   `cancelLibraryScan` also stops reading the library until its next scan, as a file that cannot
   be opened does. Whichever way a scan ends, its library is released; `Library.analysis` says how
   far its files are read.
+- **Intros and credits are detected in the server, after the analysis, as the reference
+  detects them.** `core::detection::BackgroundDetection`, owned by `BackgroundScans`, looks for
+  seasons and films awaiting a kind whose files' headers are all read, a season being the unit
+  of work since its episodes are compared, and reads each through `MediaAnalyzer`: ffmpeg-plex's
+  Chromaprint fingerprints (`fingerprint`, from a point over a length) and `signalstats` on key
+  frames (`frame_signals`). Only the comparison runs in the server, on a blocking thread. Intros
+  are the opening a season's episodes share (`detection::intro`, fitted to 835 of the reference's
+  intros on its own stored fingerprints, `docs/scanner/analysis.md` §6); credits are names on
+  black in a file's last quarter, joined for an episode by the ending its season shares
+  (`detection::credits`, §7). Before any of it, a chapter whose title names an intro or credits
+  in whatever language (`Intro`, `Générique de fin`, `Abspann`, `Intro Start`…) gives that
+  marker, where the reference reads no chapter title (`detection::chapters`, §7 *From
+  chapters*); a file whose chapters answer everything it awaits is not opened. What was looked at, a "none" and failures included, is
+  `marker_detection` per item and kind; three failures and an item is not read again until asked.
+  A marker set by hand or imported is the item's own: never replaced, and its item not looked at
+  for that kind. It runs while the server's `markers.intros.enabled` / `markers.credits.enabled`
+  and the library's own are on, `markers.detection.concurrency` films or seasons at once, all
+  read at every round; a library being walked, or whose scan was cancelled, or one of whose files
+  cannot be opened, waits for its next scan. `detectMarkers` (Plex's `PUT …/intro`, `…/credits`)
+  asks again, `force` replacing what detection or an import found. `klapz-server detect ID` runs
+  it without serving, as `scan` does after its matching.
 - **A library is created, changed and deleted on the official API.** `createLibrary` and
   `deleteLibrary` are the owners'; `updateLibrary` renames a library or changes its language for
   its admins too, while its `roots` stay the owners' (`OWNER_ONLY`). The rules are in
@@ -202,7 +224,11 @@ without them saying so.
   its roots, items, collections and permissions, and what refers to its items without a foreign
   key (markers, playlist and play-queue entries, viewings, sessions); watch state and ratings,
   keyed by the work, stay. Files on disk are never touched.
-- **Server settings are keys in `server_setting`, declared in `core::settings`.** A key is
+- **Settings are keys in `server_setting` and `library_setting`, declared in `core::settings`.**
+  The server's are `settings::DEFINITIONS`, a library's `LIBRARY_DEFINITIONS`, each read and
+  written in its `SettingScope` (`Server`, `Library(id)`) by the same rules; a library's are read
+  and changed by its admins and the owners (`Library.settings`, `updateLibrarySettings`), a row
+  going with its library. A key is
   dotted lower-case words, at least two, each of `a-z`, `0-9` and `_` starting with a letter,
   96 characters at most, the machinery it drives first: `transcoder.h264.preset`. Every
   setting is declared in `settings::DEFINITIONS`, by key, with its kind (`Choice`, `Integer`
@@ -576,10 +602,13 @@ Places where we knowingly answer differently, each decided rather than overlooke
 - **Intro and credits markers are everyone's, and their shape is inferred.** The reference
   publishes the markers its analysis found only to a subscriber, so their element follows the
   spec's example and the bookmarks it does publish (`docs/spec-gaps.md`); we publish them to
-  every caller who reads the item, and detect none: they are imported, or set on the official
-  API by a library's editors. The Plex marker routes write the caller's bookmarks only — a
+  every caller who reads the item. They are imported, set on the official API by a library's
+  editors, or detected (below). The Plex marker routes write the caller's bookmarks only — a
   `type` other than `bookmark` is a `400`, as is a bookmark on a series, which the reference
-  keeps.
+  keeps. A stream carries them too, where the reference's carry none: `startStream`'s
+  `StreamObject.markers`, and in a conversion's manifests the work's own under
+  `urn:klapz:marker` — a DASH `EventStream` per kind, an HLS `EXT-X-DATERANGE` per marker dated
+  from a program time of the epoch (`docs/spec-gaps.md`, *Streams at addresses of their own*).
 
 - **A rating is from 0 to 10.** The reference keeps whatever `/:/rate` is sent — 11, 100,
   `inf` — and nulls the rating on a negative other than `-1`; we refuse all of these `400`, as
@@ -788,7 +817,8 @@ callbacks answer without a token. A quick tunnel buffers whole responses, so a s
 arrives only at its end: test streamed responses without it.
 `klapz-server library add --kind movie|show --title TITLE ROOT...` creates a library over
 directories of this machine, and `klapz-server scan ID [--force]` scans it without serving,
-waiting for its files to be read (a running server scans on `scanLibrary` or
+waiting for its files to be read and their intros and credits detected (`klapz-server detect ID`
+alone) (a running server scans on `scanLibrary` or
 `/library/sections/{id}/refresh`, and reads in the background); this supersedes
 `python tools/seed_test_library.py DIRECTORY`, which writes a `Test` library straight to the
 tables; `python tools/capture_transcoder.py` studies the transcoder alone.
@@ -987,7 +1017,7 @@ Next, as the repo owner asked: the library shelves `/hubs/sections/{id}` still l
   and the owners, a bookmark for its keeper alone) and on the Plex surface (`Marker` on
   lookups, listings, `/children`, `/grandchildren`, `/allLeaves` and play queues with
   `includeMarkers=1`; the bookmark routes `POST`, `PUT` and `DELETE …/marker` as measured on the
-  reference's test libraries). Detection (`…/intro`, `…/credits`) stays deferred.
+  reference's test libraries). Detection came later (below).
 - ✅ **relevance, people and collections in search**: the reference's score — rung and audience
   rating — computed in SQL over each item's folded whole titles (`item_title_key`, written by
   `db::write` only, migration `m0031`) and served by the official API's `search` (`order`,
@@ -1103,6 +1133,20 @@ Next, as the repo owner asked: the library shelves `/hubs/sections/{id}` still l
   admins renaming; roots checked and resolved through `LibraryFiles::resolve_root`, a scan after
   a change, a deletion ending its playbacks first (`PlaybackRepository::keys_in_library`);
   owners browse the server's directories to pick roots (`serverDirectories`).
+- ✅ **intro and credits detection** (`core::detection`, migrations `m0049`, `m0050`): intros
+  by comparing a season's Chromaprint fingerprints — 831 of the reference's 836 found over two
+  draws of 60 seasons of its own stored fingerprints, about a second apart, 30 found where it has
+  none (`tools/dump_intro_fingerprints.py`, `examples/intro_replay.rs`) — and credits from
+  `signalstats` on key frames and a season's shared endings, within 0.3 s of the reference's
+  start on *Soul* and final on *Bull*; and from chapters titled after either, in any language,
+  80 % within 10 s of the reference's markers over 26,181 items
+  (`tools/dump_chapter_markers.py`, `examples/chapter_replay.rs`). Server settings `markers.*` and a library's own
+  (`library_setting`, `Library.settings`, `updateLibrarySettings`), `detectMarkers` on the
+  official API; on the Plex surface `PUT …/intro`, `…/credits` and the two detection prefs of
+  `/library/sections/{id}/prefs`; the Jellyfin surface's `MediaSegments` show what is found. Not
+  yet: what the reference had looked at is not imported (`pv:intros`, `pv:credits`), so an
+  imported item without a marker is looked at again where its file is reachable;
+  `DELETE /library/sections/{id}/intros`.
 - 🚧 **reading files**, `klapz-scanner`, measured against the reference on the
   test files: the analysis (every track field ffprobe gives, chapters with generic titles
   cleared, MP4 layout, MPEG-TS packet length; the deep analysis measures each track's rate over

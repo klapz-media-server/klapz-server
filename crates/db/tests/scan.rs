@@ -1036,6 +1036,23 @@ impl klapz_core::scan::MediaAnalyzer for BullReader {
         self.reads.lock().unwrap().push("packets");
         Ok(probe("bull_s05e01").deep.unwrap())
     }
+
+    async fn fingerprint(
+        &self,
+        _file: &klapz_core::files::FileLocation,
+        _from_ms: u64,
+        _length_ms: u64,
+    ) -> Result<klapz_scanner::report::Fingerprint, klapz_core::scan::AnalyzeError> {
+        unreachable!("the queue does not detect")
+    }
+
+    async fn frame_signals(
+        &self,
+        _file: &klapz_core::files::FileLocation,
+        _from_ms: u64,
+    ) -> Result<klapz_scanner::report::FrameSignals, klapz_core::scan::AnalyzeError> {
+        unreachable!("the queue does not detect")
+    }
 }
 
 #[tokio::test]

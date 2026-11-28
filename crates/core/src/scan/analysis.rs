@@ -340,22 +340,13 @@ impl Shared {
     }
 
     async fn locate(&self, file: &QueuedFile) -> Result<FileLocation, String> {
-        let roots = self
-            .library
-            .roots_for(&[file.section])
-            .await
-            .map_err(|error| error.to_string())?;
-        let (root, path) = roots
-            .iter()
-            .find_map(|root| {
-                let path = self.files.relative_path(&root.path, &file.path)?;
-                Some((root.path.as_str(), path))
-            })
-            .ok_or_else(|| "below none of its library's roots".to_owned())?;
-        self.files
-            .locate(root, &path)
-            .await
-            .map_err(|error| error.to_string())
+        crate::scan::locate(
+            self.library.as_ref(),
+            self.files.as_ref(),
+            file.section,
+            &file.path,
+        )
+        .await
     }
 
     /// Counts a change of the library once a round of reading it is over — every file's
@@ -698,6 +689,27 @@ mod tests {
                 bitrate: 8000,
                 tracks: Vec::new(),
             })
+        }
+
+        async fn fingerprint(
+            &self,
+            _file: &FileLocation,
+            _from_ms: u64,
+            _length_ms: u64,
+        ) -> Result<klapz_scanner::report::Fingerprint, AnalyzeError> {
+            Err(AnalyzeError::Unavailable(
+                "not run in these tests".to_owned(),
+            ))
+        }
+
+        async fn frame_signals(
+            &self,
+            _file: &FileLocation,
+            _from_ms: u64,
+        ) -> Result<klapz_scanner::report::FrameSignals, AnalyzeError> {
+            Err(AnalyzeError::Unavailable(
+                "not run in these tests".to_owned(),
+            ))
         }
     }
 

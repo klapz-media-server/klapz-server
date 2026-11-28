@@ -4,7 +4,7 @@
 //! secret of its own, so the player needs no account token to read it. The playback session
 //! it records is the stream's identity: `stopStream` names it.
 
-use async_graphql::{Context, Enum, InputObject, Result, SimpleObject, ID};
+use async_graphql::{ComplexObject, Context, Enum, InputObject, Result, SimpleObject, ID};
 use klapz_core::lifecycle::{FallbackError, StartError};
 use klapz_core::playback::{NewPlaybackSession, PlaybackOutput, StreamDecision};
 use klapz_core::stream::{
@@ -244,7 +244,11 @@ pub struct StreamSubtitleFileObject {
 
 /// A stream that was started.
 #[derive(Debug, SimpleObject)]
+#[graphql(complex)]
 pub struct StreamObject {
+    /// The film or episode played, whose markers the stream carries.
+    #[graphql(skip)]
+    pub item: RatingKey,
     /// How the file reaches the player.
     pub delivery: StreamDeliveryType,
     /// How it is cut up. Null for direct play.
@@ -278,6 +282,27 @@ pub struct StreamObject {
     pub width: Option<i32>,
     /// The height of the picture sent, when known.
     pub height: Option<i32>,
+}
+
+#[ComplexObject]
+impl StreamObject {
+    /// The markers of what is played, as `Movie.markers` and `Episode.markers` list them: what
+    /// a player's "Skip intro" and "Skip credits" read, whatever the delivery. A conversion's
+    /// manifests carry the work's own as well — a DASH `EventStream` of scheme
+    /// `urn:klapz:marker`, HLS `EXT-X-DATERANGE`s of that class — for players that read them
+    /// there.
+    async fn markers(
+        &self,
+        context: &Context<'_>,
+        #[graphql(desc = "Return markers after this cursor.")] after: Option<String>,
+        #[graphql(desc = "Return markers before this cursor.")] before: Option<String>,
+        #[graphql(desc = "Return at most this many markers from the start of the range.")]
+        first: Option<i32>,
+        #[graphql(desc = "Return at most this many markers from the end of the range.")]
+        last: Option<i32>,
+    ) -> Result<crate::marker::MarkerConnection> {
+        crate::marker::markers_of(context, self.item, after, before, first, last).await
+    }
 }
 
 /// Why a stream could not be started.
@@ -546,6 +571,13 @@ async fn prepare(
         .key
         .clone()
         .unwrap_or_else(klapz_core::access::new_token);
+    let markers = api
+        .metadata
+        .markers(&[item.id], None)
+        .await?
+        .into_iter()
+        .filter(|marker| !marker.kind.is_personal())
+        .collect();
     Ok(Ok(Prepared {
         order: StreamOrder {
             key: caller.session_key(&key),
@@ -570,6 +602,7 @@ async fn prepare(
             subtitle,
             subtitle_formats: input.readable_subtitle_formats(),
             position_ms: input.position_ms.max(0),
+            markers,
             asked_at,
         },
         item: item.id,
@@ -689,7 +722,13 @@ pub(crate) async fn start_stream(
     };
     Ok(StartStreamPayload {
         client_mutation_id: input.client_mutation_id,
-        stream: Some(stream_object(started, delivery, quality, &subtitle_ids)),
+        stream: Some(stream_object(
+            started,
+            item,
+            delivery,
+            quality,
+            &subtitle_ids,
+        )),
         session: Some(PlaybackSessionObject(session)),
         user_errors: Vec::new(),
     })
@@ -697,6 +736,7 @@ pub(crate) async fn start_stream(
 
 fn stream_object(
     started: StartedStream,
+    item: RatingKey,
     delivery: Delivery,
     quality: StreamQualityType,
     subtitle_ids: &[(i32, klapz_core::StreamId)],
@@ -721,6 +761,7 @@ fn stream_object(
         ),
     };
     StreamObject {
+        item,
         delivery,
         protocol,
         quality,

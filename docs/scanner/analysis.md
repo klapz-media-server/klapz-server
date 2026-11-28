@@ -27,8 +27,8 @@ holds was computed when they were reachable.
 | Deep analysis | `Plex Media Scanner --analyze-deeply` | butler *DeepMediaAnalysis* | per-track `bitrate`, `ma:requiredBandwidths`, `ma:deepAnalysisVersion`, `GoP-N.xml` | `media_stream.required_bandwidths`, `bitrate` |
 | Video preview thumbnails (BIF) | PMS spawns `Plex Transcoder` | `PUT …/index`, after analysis (`GenerateBIFBehavior`), butler *GenerateMediaIndexFiles* | `Indexes/index-sd.bif`, `mi:indexes`, `mi:failureBIF*` | **none** |
 | Chapter thumbnails | `Plex Media Scanner --generate --chapter-thumbs-only` | `PUT …/chapterThumbs`, butler *GenerateChapterThumbs* | `Chapters/chapterN.jpg`, `taggings.thumb_url` | **none** |
-| Intro detection | PMS + `Plex Media Fingerprinter` (Chromaprint) | `PUT …/intro` on a season or show, butler *GenerateIntroMarkers* | blob type 5 per part, taggings type 12 `intro`, `pv:intros` | `item_marker` (imported) |
-| Credits detection | `Plex Media Scanner` + `Plex Transcoder` + OpenCV EAST model | `PUT …/credits`, butler *GenerateCreditsMarkers* | taggings type 12 `credits`, `pv:credits`, `pv:creditsDetectionErrorCount` | `item_marker` (imported) |
+| Intro detection | PMS + `Plex Media Fingerprinter` (Chromaprint) | `PUT …/intro` on a season or show, butler *GenerateIntroMarkers* | blob type 5 per part, taggings type 12 `intro`, `pv:intros` | `item_marker` (imported, or detected: §6), `marker_detection` |
+| Credits detection | `Plex Media Scanner` + `Plex Transcoder` + OpenCV EAST model | `PUT …/credits`, butler *GenerateCreditsMarkers* | taggings type 12 `credits`, `pv:credits`, `pv:creditsDetectionErrorCount` | `item_marker` (imported, or detected: §7), `marker_detection` |
 | Loudness | `Plex Media Scanner --analyze-loudness` (libebur128) | butler *LoudnessAnalysis*, `PUT …/analyzeLoudness` | `ln:` keys on audio tracks | `stream_loudness` |
 | Voice activity | PMS, Silero VAD (ONNX) | butler *GenerateVoiceActivity* (disabled here), `PUT …/voiceActivity` | `pv:voiceActivityDetectionVersion` | none, never ran |
 | Ad (commercial) markers | `Plex Commercial Skipper` (comskip) | `PUT …/addetect`; DVR recordings only by default | taggings type 12 `commercial` | `item_marker` kind `commercial` |
@@ -459,10 +459,36 @@ Enabling: library setting `enableIntroMarkerGeneration`, which libraries using t
 `/:/prefs` here). The test season could therefore not be run, and **no intro run was observed**.
 
 **Reproducible:** the fingerprints, exactly, with ffmpeg-plex (FLAC) and `fpcalc` 1.5.1 or the
-Chromaprint library (algorithm 2, raw); the pairwise matching is to be designed, against
-80,228 stored intros, using the 131,863 stored fingerprints as test input.
-`item_marker` (kind `intro`, `version`) already holds the imported results; fingerprints have no
-place in our schema and need not be kept beyond a season's comparison.
+Chromaprint library (algorithm 2, raw). `item_marker` (kind `intro`, `version`) holds the
+imported results; fingerprints have no place in our schema and are not kept beyond a season's
+comparison.
+
+**Here** (`core::detection`). The comparison was designed against the reference's own input
+and output: `tools/dump_intro_fingerprints.py` draws seasons with their stored fingerprints and
+intros, and `crates/core/examples/intro_replay.rs` runs ours over them.
+
+1. Each episode's first audio track is fingerprinted by ffmpeg-plex (`klapz_scanner::fingerprint`)
+   over the reference's length, half the episode, ten minutes at least.
+2. Each pair of a season's episodes is aligned on the shifts at which most values agree
+   exactly (the 20 likeliest, four agreeing values at least); at a shift, two values are the
+   same sound when at most **6 of their 32 bits** differ, and a shared span is a run of such
+   values with no gap over **3.5 s**, 15 s to 150 s long. The pair keeps its longest.
+3. An episode keeps the span that agrees, both edges within 5 s, with the most others found in
+   it, if a **third** of its peers found it, its earliest edges taken; its start is never before
+   the eighth value (990 ms), as on the reference.
+4. Less than half the season with an intro clears them all, the reference's rule.
+
+Measured over two draws of 60 seasons of the reference library (791 and 802 episodes):
+
+| Draw | Reference's intros found | Missed | Found where the reference has none | Start, median error | End, median error |
+| --- | --: | --: | --: | --: | --: |
+| seed 7 | 454 of 455 | 1 | 18 | 0.76 s | 1.04 s |
+| seed 11 | 377 of 381 | 4 | 12 | 1.15 s | 1.21 s |
+
+Every one of those seasons had been looked at by the reference (`pv:intros` on every part), so a
+season without its intros is one it decided has none. Tolerating 4 bits finds as many with fewer
+extras in seasons without an intro, but starts 1.5 s late; 8 or 10 bits find more the reference
+does not have.
 
 ## 7. Credits detection
 
@@ -506,6 +532,71 @@ available, but the decision rule from the CSV features to a start time is unknow
 klapz keeps decoding out of process (EAST would run in a child of the server on JPEGs, which
 the image rule allows only if the owner extends it). Results go to `item_marker` (`credits`,
 `is_final`, `version`).
+
+**Here** (`core::detection::credits`), without a model: the frames are sampled as the reference
+samples them, one every two seconds from key frames alone (`-skip_frame nokey`, `fps=0.5`), from
+75 % of the file to its end, scaled to 320 pixels and measured by ffmpeg's `signalstats`
+(`klapz_scanner::frame_signals`). A frame shows names when its darkest tenth is black (`YLOW`
+≤ 17), nine tenths of it dark (`YHIGH` ≤ 100), its colour faint (`SATAVG` ≤ 4) and some pixel
+bright (`YMAX` ≥ 150): white text on black. A run of such frames, one frame of another kind
+tolerated, black frames neutral, shorter than 15 s left out, and runs 10 s apart joined, is
+credits when it lasts 30 s, or 15 s when it ends the file; ending within 10 s of the end it runs
+to it and is final. An episode's ending (its last quarter, ten minutes at most) is also
+fingerprinted and compared with its season's as intros are, 15 s to 10 minutes shared; what its
+season shares joins what its frames show.
+
+Measured on the reference's own files, which its library holds as other releases:
+
+| File | Reference | Here |
+| --- | --- | --- |
+| *Soul*, WEB 1080p (6,032 s) | 5,428–5,976 s on the BluRay; 5,418–5,980 s, then a final 6,012 s on to the end, on the 4K WEB | 5,418–5,978 s, and the 34 s of title cards (5,360–5,394 s) before the last scene |
+| *Bull* S05E01 (2,467 s) | 2,545 s to the end, final, on a release 116 s longer | 2,442 s to the end, final |
+| *Bull* S05E02 | 2,542 s to the end, final, on that release | 2,446 s to the end, final |
+
+A dark, colourless scene with no pure black (*Bull* S05E02 at 2,118 s: `YLOW` 23) is no credits.
+Credits drawn over the picture, or in colour, are not found from the frames; an episode's are
+when its season's endings share their sound.
+
+Detection reads a season of 40-minute episodes in about 5 s per episode and the last quarter of
+a 1080p film in about 8 s, on a local disk.
+
+### From chapters (ours)
+
+**Binary.** The reference does not read chapter titles for its markers: no string of its
+server or scanner ties a chapter to an intro or credits.
+
+**Ours.** A chapter whose title names an intro or credits is taken as it is, before anything is
+read (`detection::chapters`): a file whose chapters answer every kind it awaits is not opened,
+and an episode whose chapters answer is still compared with its season for the others. Titles
+are read as words in any language — folded, split at punctuation, at a lower-case letter
+followed by an upper-case one and between letters and digits, a leading `4.` or `Chapter 5` and
+a trailing number dropped — and the rest must be a name whole: `Intro`, `Opening`, `OP`,
+`Title Sequence`, `Générique de début`, `Vorspann`, `Sigla iniziale`, `オープニング` for an
+intro; `End Credits`, `Ending`, `ED`, `Outro`, `Générique de fin`, `Abspann`, `Titoli di coda`,
+`Créditos finales`, `エンディング` for credits; `Credits` and `Générique` for either, by where
+they sit. A title marking a point (`Intro Start`, `OpenCreditStart`, `GénériqueFin (In)`)
+names the chapter it opens; one marking an end (`Intro End`, `Credits End`, `GénériqueFin
+(Out)`) names what follows, nothing. A title of several parts (`Opening Credits, Title
+Sequence`, `Générique (fin) - Ending`) names something when every part names the same;
+`Epilogue/End credits`, `Post-credits scene` and `Introduction to the case` name nothing. An
+intro sits in the first half and lasts 5 s to 5 minutes, credits in the second half and last
+10 s; chapters naming the same thing back to back are one, and credits ending within 10 s of
+the end run to it and are final.
+
+The names were drawn from the 47,294 distinct chapter titles of the reference library, whose
+most common are `Credits` (14,712 chapters), `Intro` (12,004), `End Credits` (9,108),
+`Opening`, `Ending`, `Title Sequence`, `Générique de fin` and `Générique de début`. Measured on
+the 41,773 films and episodes with named chapters and a marker of the reference
+(`tools/dump_chapter_markers.py`, `examples/chapter_replay.rs`):
+
+| | Both | Chapters only | Reference only | Start apart, median | Within 10 s |
+| --- | --- | --- | --- | --- | --- |
+| Intros (episodes) | 14,024 | 4,115 | 7,884 | 2.8 s | 82 % |
+| Credits | 26,181 | 1,319 | 12,156 | 2.0 s | 80 % |
+
+Where the reference alone has one, the chapters name none and the sound and frames are read as
+before. Where the chapters alone do, most are `Intro` and `Title Sequence` chapters of seasons
+the reference found no shared intro in.
 
 ## 8. Loudness
 
@@ -585,7 +676,9 @@ breaks between 25 and 600 s). No Live TV here, so out of scope with the DVR.
 | Analysis thumbnails and art | ffmpeg-plex | positions approximately known, choice rule unknown |
 | Chapter list | ffprobe `-show_chapters` | known; no chapter storage in our schema |
 | Intro fingerprints | Chromaprint 1.5.1 algorithm 2 | format and coverage measured |
-| Intro and credits markers | — | algorithms unknown; results imported |
+| Intro markers | fingerprints compared across a season (§6) | 99 % of the reference's found on its own fingerprints, about a second apart |
+| Credits markers | `signalstats` on key frames, and the season's shared endings (§7) | the reference's rule unknown; close on the files measured |
+| Markers from chapters | chapter titles in any language (§7, *From chapters*) | ours; 80 % within 10 s of the reference's where both have one |
 | Loudness | ffmpeg `ebur128` | standard known, gain target unknown |
 
 ## Gaps in our schema
@@ -594,8 +687,10 @@ breaks between 25 and 600 s). No Live TV here, so out of scope with the DVR.
 - Analysis state: what the scan queued, and whether its headers are read, is `media_analysis`
   (no row: read as far as it can be). `media_analysis_version`, `ma:deepAnalysisVersion`,
   `pv:deepAnalysisDate` (an mtime), BIF state (`mi:indexes`, `mi:failureBIF*`),
-  `pv:creditsDetectionErrorCount` and the detection versions per part are not stored: a
-  scanner deciding what to redo after an upgrade of its tools needs them.
+  and `pv:creditsDetectionErrorCount` are not stored: a scanner deciding what to redo after an
+  upgrade of its tools needs them. What intro and credits detection looked at, with its version
+  and its failures, is `marker_detection`, per item: not imported, so an imported item without
+  a marker of a kind is looked at again where its file can be read.
 - Generated images (thumbnails, art, BIF, chapter images): no storage.
 - `media.color_trc` exists on the reference media row; ours has it per track only.
 
@@ -607,9 +702,10 @@ breaks between 25 and 600 s). No Live TV here, so out of scope with the DVR.
   three cases), and the film offsets, which did not reproduce at 25/50/75 %.
 - How BIF JPEGs are packed (in PMS, after the transcoder): the quality is `-q 3`; whether
   anything else is applied is unknown, though the result is byte-stable.
-- The intro matcher: comparison of fingerprints across episodes, the `threshold`, how the end
-  is chosen, and the 8-value start floor.
-- Credits: which part of the video is sampled, and the decision from the EAST features to a start.
+- The reference's own intro matcher and its `threshold`: ours was fitted to its results, not
+  read from its binary.
+- Credits: which part of the video the reference samples, and the decision from the EAST
+  features to a start; whether title cards before a film's last scene count.
 - Loudness: the `gainOffset` target, and where the per-100 ms points are stored (no blob type
   for them exists here).
 - Voice activity: where its output goes.

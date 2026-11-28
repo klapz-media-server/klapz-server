@@ -17,6 +17,11 @@
 //! `/streams/{id}/subtitles.{vtt,ass,srt,ttml}` the subtitle asked for, whole, and
 //! `/streams/{id}/subtitles/{position}.{vtt,ass,srt,ttml}` any track of the file the player can
 //! switch to.
+//!
+//! A conversion's manifests announce the work's intros, credits and advertisements on the
+//! media's timeline, under the scheme [`MARKER_SCHEME`]: an `EventStream` per kind in DASH, an
+//! `EXT-X-DATERANGE` per marker in each HLS rendition, dated from a program time of the Unix
+//! epoch at the media's start.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -32,6 +37,7 @@ use axum::routing::get;
 use axum::Router;
 use futures_util::StreamExt as _;
 use klapz_core::lifecycle::{Lifecycle, SessionLocks};
+use klapz_core::marker::{Marker, MarkerKind};
 use klapz_core::playback::{PlaybackOutput, PlaybackRepository, StreamDecision};
 use klapz_core::settings::{self, SettingsRepository};
 use klapz_core::sidecar::{SidecarError, SidecarSource};
@@ -105,6 +111,8 @@ struct Conversion {
     subtitle: Option<TextSubtitle>,
     /// The tracks served beside it.
     subtitle_files: Vec<ServedSubtitle>,
+    /// The work's markers, which the manifests announce.
+    markers: Vec<Marker>,
 }
 
 /// A subtitle track of the file served beside a conversion.
@@ -341,7 +349,13 @@ impl Streams {
     /// The preset an owner chose. A setting that cannot be read leaves the stream to the
     /// default rather than refusing it: the player asked for a picture, not for a preset.
     async fn h264_preset(&self) -> H264Preset {
-        match settings::value_of(self.settings.as_ref(), &settings::H264_PRESET).await {
+        match settings::value_of(
+            self.settings.as_ref(),
+            settings::SettingScope::Server,
+            &settings::H264_PRESET,
+        )
+        .await
+        {
             Ok(name) => H264Preset::named(&name).unwrap_or_default(),
             Err(error) => {
                 tracing::warn!(%error, "settings unreadable: the default H.264 preset applies");
@@ -497,6 +511,7 @@ impl Streams {
             frame_rate: measured.frame_rate,
             subtitle: text_subtitle.clone(),
             subtitle_files: served_subtitles(&order),
+            markers: order.markers.clone(),
         };
         let conversion = Arc::new(conversion);
         let (id, token) = self.admit(order.key, Content::Converted(Arc::clone(&conversion)));
@@ -898,6 +913,7 @@ async fn dash(
         audio_copied: conversion.ladder.top().audio == AudioAction::Copy,
         written: &written,
         subtitle: conversion.subtitle.as_ref(),
+        markers: &conversion.markers,
     });
     Ok(([(header::CONTENT_TYPE, "application/dash+xml")], body).into_response())
 }
@@ -995,6 +1011,7 @@ async fn rendition_part(
                     &output,
                     &Address::new(&id, &query),
                     rendition,
+                    &conversion.markers,
                 )));
             }
             let number = numbered(&part, ".ts").ok_or(Refusal::NotFound)?;
@@ -1129,6 +1146,7 @@ struct DashManifest<'a> {
     /// The manifest the process wrote, which alone states a copy's codecs.
     written: &'a str,
     subtitle: Option<&'a TextSubtitle>,
+    markers: &'a [Marker],
 }
 
 /// The value of `name` on the `Representation` element with this id.
@@ -1195,6 +1213,7 @@ fn dash_manifest(manifest: &DashManifest<'_>) -> String {
          \txmlns=\"urn:mpeg:dash:schema:mpd:2011\"\n\
          \txmlns:xlink=\"http://www.w3.org/1999/xlink\"\n\
          \txmlns:klapz=\"{DELIVERY_NAMESPACE}\"\n\
+         \txmlns:marker=\"{MARKER_SCHEME}\"\n\
          \txsi:schemaLocation=\"urn:mpeg:dash:schema:mpd:2011 http://standards.iso.org/ittf/PubliclyAvailableStandards/MPEG-DASH_schema_files/DASH-MPD.xsd\"\n\
          \tprofiles=\"urn:mpeg:dash:profile:isoff-live:2011\"\n\
          \ttype=\"static\"\n\
@@ -1216,6 +1235,7 @@ fn dash_manifest(manifest: &DashManifest<'_>) -> String {
          \t\t\t</Representation>\n\
          \t\t</AdaptationSet>\n\
          {subtitles}\
+         {events}\
          \t</Period>\n\
          </MPD>\n",
         longest = manifest.segment_seconds * 2,
@@ -1224,7 +1244,114 @@ fn dash_manifest(manifest: &DashManifest<'_>) -> String {
         subtitles = manifest.subtitle.map_or_else(String::new, |subtitle| {
             subtitle_adaptation(subtitle, manifest.address)
         }),
+        events = dash_events(manifest.markers),
     )
+}
+
+/// The scheme markers are announced under, and the namespace of the attribute that tells final
+/// credits in DASH.
+const MARKER_SCHEME: &str = "urn:klapz:marker";
+
+/// The kinds a manifest announces, by the name it gives them.
+const ANNOUNCED: [(MarkerKind, &str); 3] = [
+    (MarkerKind::Intro, "intro"),
+    (MarkerKind::Credits, "credits"),
+    (MarkerKind::Commercial, "commercial"),
+];
+
+/// The markers of `kind` a player can skip, with their end: a span, not a point.
+fn spans_of(markers: &[Marker], kind: MarkerKind) -> impl Iterator<Item = (&Marker, i64)> {
+    markers
+        .iter()
+        .filter(move |marker| marker.kind == kind)
+        .filter_map(|marker| {
+            let end = marker.end_ms.filter(|end| *end > marker.start_ms)?;
+            Some((marker, end))
+        })
+}
+
+/// An `EventStream` per kind, its events in milliseconds from the start of the period.
+fn dash_events(markers: &[Marker]) -> String {
+    let mut text = String::new();
+    for (kind, name) in ANNOUNCED {
+        let mut events = spans_of(markers, kind).peekable();
+        if events.peek().is_none() {
+            continue;
+        }
+        // Writing to a `String` cannot fail.
+        let _ = writeln!(
+            text,
+            "\t\t<EventStream schemeIdUri=\"{MARKER_SCHEME}\" value=\"{name}\" timescale=\"1000\">"
+        );
+        for (marker, end) in events {
+            let _ = writeln!(
+                text,
+                "\t\t\t<Event id=\"{}\" presentationTime=\"{}\" duration=\"{}\"{}/>",
+                marker.id.get(),
+                marker.start_ms,
+                end - marker.start_ms,
+                if marker.is_final {
+                    " marker:final=\"true\""
+                } else {
+                    ""
+                },
+            );
+        }
+        text.push_str("\t\t</EventStream>\n");
+    }
+    text
+}
+
+/// An `EXT-X-DATERANGE` per marker, dated from the epoch the playlist's program time starts at.
+fn hls_date_ranges(markers: &[Marker]) -> String {
+    let mut text = String::new();
+    for (kind, name) in ANNOUNCED {
+        for (marker, end) in spans_of(markers, kind) {
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "a span in milliseconds, far below 2^52"
+            )]
+            let seconds = (end - marker.start_ms) as f64 / 1000.0;
+            // Writing to a `String` cannot fail.
+            let _ = writeln!(
+                text,
+                "#EXT-X-DATERANGE:ID=\"marker-{}\",CLASS=\"{MARKER_SCHEME}\",START-DATE=\"{}\",\
+                 DURATION={seconds:.3},X-KIND=\"{name}\"{}",
+                marker.id.get(),
+                epoch_date(marker.start_ms),
+                if marker.is_final {
+                    ",X-FINAL=\"YES\""
+                } else {
+                    ""
+                },
+            );
+        }
+    }
+    text
+}
+
+/// The program time `ms` after the Unix epoch, as HLS writes it. A media file lasts less than a
+/// month, so a day of January is enough.
+fn epoch_date(ms: i64) -> String {
+    let ms = ms.max(0);
+    format!(
+        "1970-01-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        ms / 86_400_000 + 1,
+        ms / 3_600_000 % 24,
+        ms / 60_000 % 60,
+        ms / 1000 % 60,
+        ms % 1000
+    )
+}
+
+/// What dates the markers, then the markers, before the first segment: nothing without any, so
+/// that a playlist without markers stays the reference's.
+fn program_time(markers: &[Marker]) -> String {
+    let ranges = hls_date_ranges(markers);
+    if ranges.is_empty() {
+        return ranges;
+    }
+    format!("#EXT-X-PROGRAM-DATE-TIME:{}\n{ranges}", epoch_date(0))
 }
 
 /// The subtitle's adaptation set: the whole file as the one segment of its representation,
@@ -1260,19 +1387,25 @@ fn subtitle_adaptation(subtitle: &TextSubtitle, address: &Address<'_>) -> String
 /// the real length at once instead of watching it grow. A remux cuts its segments on the file's
 /// own key frames, close to these nominal boundaries. With no duration we fall back to listing
 /// the segments that exist.
-fn hls_playlist(output: &Output, address: &Address<'_>, rendition: usize) -> String {
+fn hls_playlist(
+    output: &Output,
+    address: &Address<'_>,
+    rendition: usize,
+    markers: &[Marker],
+) -> String {
     let Address { base, query } = address;
     let base = format!("{base}/{rendition}");
     let seconds = output.segment_seconds.max(1);
     let segment_ms = u64::from(seconds) * 1000;
     if output.total_ms == 0 {
-        return growing_playlist(output, &base, query);
+        return growing_playlist(output, &base, query, markers);
     }
     let full = output.total_ms / segment_ms;
     let remainder = output.total_ms % segment_ms;
     let mut text = format!(
         "#EXTM3U\n#EXT-X-TARGETDURATION:{seconds}\n#EXT-X-ALLOW-CACHE:NO\n#EXT-X-MEDIA-SEQUENCE:0\n"
     );
+    text.push_str(&program_time(markers));
     for number in 0..full {
         // Writing to a `String` cannot fail.
         let _ = write!(
@@ -1290,7 +1423,7 @@ fn hls_playlist(output: &Output, address: &Address<'_>, rendition: usize) -> Str
 }
 
 /// The playlist as segments arrive, used only when the media's duration is unknown.
-fn growing_playlist(output: &Output, base: &str, query: &str) -> String {
+fn growing_playlist(output: &Output, base: &str, query: &str, markers: &[Marker]) -> String {
     let longest = output
         .segments
         .iter()
@@ -1301,6 +1434,7 @@ fn growing_playlist(output: &Output, base: &str, query: &str) -> String {
          #EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-MEDIA-SEQUENCE:0\n",
         longest.ceil()
     );
+    text.push_str(&program_time(markers));
     for segment in &output.segments {
         // Writing to a `String` cannot fail.
         let _ = write!(
@@ -1349,10 +1483,16 @@ mod tests {
             key: settings::H264_PRESET.key.to_owned(),
             value: Some("medium".to_owned()),
         }];
-        settings::update_settings(repository.as_ref(), &chosen, klapz_core::UserId::new(1), 0)
-            .await
-            .unwrap()
-            .unwrap();
+        settings::update_settings(
+            repository.as_ref(),
+            settings::SettingScope::Server,
+            &chosen,
+            klapz_core::UserId::new(1),
+            0,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(streams.h264_preset().await, H264Preset::Medium);
     }
 
@@ -1396,6 +1536,7 @@ mod tests {
             audio_copied: false,
             written: WRITTEN,
             subtitle: None,
+            markers: &[],
         });
         assert!(text.contains("type=\"static\""));
         assert!(text.contains("mediaPresentationDuration=\"PT2H0M0S\""));
@@ -1430,6 +1571,7 @@ mod tests {
             audio_copied: true,
             written: WRITTEN,
             subtitle: None,
+            markers: &[],
         });
         assert_eq!(text.matches("mimeType=\"video/mp4\"").count(), 2);
         assert!(text.contains(r#"xmlns:klapz="urn:klapz:stream:delivery""#));
@@ -1460,6 +1602,7 @@ mod tests {
             audio_copied: true,
             written: WRITTEN,
             subtitle: Some(&subtitle),
+            markers: &[],
         });
         assert_eq!(text.matches("<AdaptationSet").count(), 3);
         assert!(
@@ -1512,6 +1655,7 @@ mod tests {
             frame_rate: Some(25.0),
             subtitle: None,
             subtitle_files: Vec::new(),
+            markers: Vec::new(),
         }
     }
 
@@ -1544,6 +1688,7 @@ mod tests {
             },
             &address(),
             0,
+            &[],
         );
         assert!(playlist.starts_with(
             "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-ALLOW-CACHE:NO\n#EXT-X-MEDIA-SEQUENCE:0\n"
@@ -1568,6 +1713,7 @@ mod tests {
             },
             &address(),
             2,
+            &[],
         );
         assert!(playlist.contains("/streams/s1/2/00002.ts?token=t0\n"));
         assert!(!playlist.contains("00003.ts"));
@@ -1591,7 +1737,7 @@ mod tests {
             total_ms: 0,
             segment_seconds: 10,
         };
-        let running = hls_playlist(&output, &address(), 0);
+        let running = hls_playlist(&output, &address(), 0, &[]);
         assert!(running.contains("#EXT-X-TARGETDURATION:13\n"));
         assert!(running.contains("#EXTINF:9.000000, nodesc\n/streams/s1/0/00000.ts?token=t0\n"));
         assert!(!running.contains("ENDLIST"));
@@ -1601,9 +1747,105 @@ mod tests {
                 ..output
             },
             &address(),
-            0
+            0,
+            &[]
         )
         .ends_with("#EXT-X-ENDLIST\n"));
+    }
+
+    fn marker(
+        id: i64,
+        kind: MarkerKind,
+        start_ms: i64,
+        end_ms: Option<i64>,
+        is_final: bool,
+    ) -> Marker {
+        Marker {
+            id: klapz_core::MarkerId::new(id),
+            item: klapz_core::RatingKey::new(1),
+            kind,
+            owner: None,
+            start_ms,
+            end_ms,
+            is_final,
+            version: Some(1),
+            title: None,
+            color: None,
+        }
+    }
+
+    fn markers() -> Vec<Marker> {
+        vec![
+            marker(7, MarkerKind::Intro, 30_000, Some(90_500), false),
+            marker(8, MarkerKind::Credits, 2_442_257, Some(2_467_160), true),
+            // A point announces nothing a player could skip.
+            marker(9, MarkerKind::Credits, 1_000, None, false),
+        ]
+    }
+
+    #[test]
+    fn a_dash_manifest_announces_each_kind_of_marker_as_an_event_stream() {
+        let text = dash_manifest(&DashManifest {
+            address: &address(),
+            duration_ms: 2_467_160,
+            segment_seconds: 5,
+            pictures: &[COPIED],
+            audio_bandwidth: 256_000,
+            audio_copied: true,
+            written: WRITTEN,
+            subtitle: None,
+            markers: &markers(),
+        });
+        assert!(text.contains(r#"xmlns:marker="urn:klapz:marker""#));
+        assert!(text.contains(
+            "\t\t<EventStream schemeIdUri=\"urn:klapz:marker\" value=\"intro\" timescale=\"1000\">\n\
+             \t\t\t<Event id=\"7\" presentationTime=\"30000\" duration=\"60500\"/>\n\
+             \t\t</EventStream>\n"
+        ));
+        assert!(text.contains(
+            "\t\t<EventStream schemeIdUri=\"urn:klapz:marker\" value=\"credits\" timescale=\"1000\">\n\
+             \t\t\t<Event id=\"8\" presentationTime=\"2442257\" duration=\"24903\" marker:final=\"true\"/>\n\
+             \t\t</EventStream>\n\
+             \t</Period>"
+        ));
+        assert_eq!(text.matches("<Event ").count(), 2);
+        let without = dash_manifest(&DashManifest {
+            address: &address(),
+            duration_ms: 2_467_160,
+            segment_seconds: 5,
+            pictures: &[COPIED],
+            audio_bandwidth: 256_000,
+            audio_copied: true,
+            written: WRITTEN,
+            subtitle: None,
+            markers: &[],
+        });
+        assert!(!without.contains("EventStream"));
+    }
+
+    #[test]
+    fn an_hls_rendition_dates_its_markers_from_the_epoch_at_the_media_start() {
+        let playlist = hls_playlist(
+            &Output {
+                segments: Vec::new(),
+                ended: false,
+                total_ms: 2_467_160,
+                segment_seconds: 10,
+            },
+            &address(),
+            0,
+            &markers(),
+        );
+        assert!(playlist.starts_with(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-ALLOW-CACHE:NO\n#EXT-X-MEDIA-SEQUENCE:0\n\
+             #EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:00:00.000Z\n\
+             #EXT-X-DATERANGE:ID=\"marker-7\",CLASS=\"urn:klapz:marker\",\
+             START-DATE=\"1970-01-01T00:00:30.000Z\",DURATION=60.500,X-KIND=\"intro\"\n\
+             #EXT-X-DATERANGE:ID=\"marker-8\",CLASS=\"urn:klapz:marker\",\
+             START-DATE=\"1970-01-01T00:40:42.257Z\",DURATION=24.903,X-KIND=\"credits\",X-FINAL=\"YES\"\n\
+             #EXTINF:10, nodesc\n"
+        ), "{playlist}");
+        assert_eq!(epoch_date(90_061_001), "1970-01-02T01:01:01.001Z");
     }
 
     #[test]
@@ -1666,6 +1908,7 @@ mod tests {
             subtitle: None,
             subtitle_formats: Vec::new(),
             position_ms: 0,
+            markers: Vec::new(),
             asked_at: Instant::now(),
         }
     }

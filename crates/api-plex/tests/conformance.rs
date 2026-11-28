@@ -2131,10 +2131,7 @@ async fn only_a_librarys_admin_gets_past_changing_it() {
             .unwrap()
             .status()
     };
-    assert_eq!(
-        change(LibraryRole::Admin, 4).await,
-        StatusCode::NOT_IMPLEMENTED
-    );
+    assert_eq!(change(LibraryRole::Admin, 4).await, StatusCode::OK);
     assert_eq!(change(LibraryRole::Viewer, 4).await, StatusCode::NOT_FOUND);
     assert_eq!(change(LibraryRole::Admin, 5).await, StatusCode::NOT_FOUND);
 }
@@ -2770,11 +2767,85 @@ async fn a_library_publishes_the_settings_a_client_reads() {
     assert_eq!(status, StatusCode::OK);
     let body: serde_json::Value = serde_json::from_str(&body).expect("json");
     let settings = &body["MediaContainer"]["Setting"];
-    assert_eq!(body["MediaContainer"]["size"], 2);
+    assert_eq!(body["MediaContainer"]["size"], 3);
     assert_eq!(settings[0]["id"], "hidden");
     assert_eq!(settings[0]["value"], "0");
     assert_eq!(settings[1]["id"], "includeAdultContent");
     assert_eq!(settings[1]["value"], "false");
+    // A film library detects credits, and has no intro to detect.
+    assert_eq!(settings[2]["id"], "enableCreditsMarkerGeneration");
+    assert_eq!(settings[2]["type"], "bool");
+    assert_eq!(settings[2]["value"], "true");
+}
+
+#[tokio::test]
+async fn a_librarys_admin_turns_its_credits_detection_off_and_nothing_else() {
+    let app = app_as_user(1, LibraryRole::Admin);
+    let off = put_on(
+        &app,
+        "/library/sections/4/prefs?enableCreditsMarkerGeneration=0&hidden=0",
+    );
+    assert_eq!(off.await.0, StatusCode::OK);
+    let (_, body) = get_from(
+        app.clone(),
+        "/library/sections/4/prefs",
+        Some("application/json"),
+    )
+    .await;
+    let body: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(body["MediaContainer"]["Setting"][2]["value"], "false");
+
+    let refused = put_on(
+        &app,
+        "/library/sections/4/prefs?enableCreditsMarkerGeneration=1&scanner=x",
+    );
+    assert_eq!(refused.await.0, StatusCode::NOT_IMPLEMENTED);
+    let unread = put_on(
+        &app,
+        "/library/sections/4/prefs?enableCreditsMarkerGeneration=maybe",
+    );
+    assert_eq!(unread.await.0, StatusCode::BAD_REQUEST);
+    let (_, body) = get_from(app, "/library/sections/4/prefs", Some("application/json")).await;
+    let body: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(body["MediaContainer"]["Setting"][2]["value"], "false");
+}
+
+#[tokio::test]
+async fn intros_are_detected_on_a_season_and_credits_on_anything_played() {
+    let app = items_app();
+    // As measured on the reference: one episode's intro is not looked for.
+    assert_eq!(
+        put_status(&app, "/library/metadata/202/intro").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        put_status(&app, "/library/metadata/201/intro?force=1")
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        put_status(&app, "/library/metadata/200/intro").await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        put_status(&app, "/library/metadata/100/intro").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        put_status(&app, "/library/metadata/202/credits").await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        put_status(&app, "/library/metadata/100/credits?force=1&manual=1")
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        put_status(&app, "/library/metadata/999/credits").await.0,
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]

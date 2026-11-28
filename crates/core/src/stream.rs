@@ -5,6 +5,7 @@
 //! at addresses of its own, opened by a secret of its own rather than by the caller's token: a
 //! player hands those addresses to components that never see the account.
 
+use crate::marker::Marker;
 use crate::metadata::MediaStream;
 use crate::playback::{PlaybackOutput, StreamDecision};
 use crate::sidecar::{SidecarError, SidecarSource};
@@ -197,6 +198,9 @@ pub struct StreamOrder {
     /// The text formats the player draws subtitles in, by preference; empty when it named none.
     pub subtitle_formats: Vec<SubtitleFormat>,
     pub position_ms: i64,
+    /// The work's intros, credits and advertisements, which a conversion's manifests announce
+    /// on its timeline for a player to skip; bookmarks are the viewer's and stay out of them.
+    pub markers: Vec<Marker>,
     /// When the player asked for it. Two starts of one playback can reach the engine in either
     /// order, so the later one asked for is the one kept, not the later one to arrive.
     pub asked_at: std::time::Instant,

@@ -16,10 +16,11 @@ mod control;
 pub mod layout;
 mod walk;
 
-use klapz_scanner::report::{Analysis, DeepAnalysis};
+use klapz_scanner::report::{Analysis, DeepAnalysis, Fingerprint, FrameSignals};
 
-use crate::files::{FileLocation, FilesError, RelativePath};
+use crate::files::{FileLocation, FilesError, LibraryFiles, RelativePath};
 use crate::ids::{MediaId, PartId, RatingKey, SectionId};
+use crate::library::LibraryRepository;
 use crate::metadata::FileAnalysis;
 
 pub use analysis::BackgroundAnalysis;
@@ -65,9 +66,10 @@ pub enum AnalyzeError {
     Unavailable(String),
 }
 
-/// Reads one file's content: ffprobe, run by the server as a child process, in the two steps
-/// the reference also takes apart (`docs/scanner/analysis.md`). Dropping a read stops it, its
-/// process included.
+/// Reads one file's content: ffprobe and ffmpeg, run by the server as child processes — its
+/// headers and packets in the two steps the reference also takes apart
+/// (`docs/scanner/analysis.md`), and what intro and credits detection compares. Dropping a read
+/// stops it, its process included.
 #[async_trait::async_trait]
 pub trait MediaAnalyzer: Send + Sync + std::fmt::Debug {
     /// Tracks, codecs, chapters, and the durations and rates the file declares: its headers
@@ -81,6 +83,43 @@ pub trait MediaAnalyzer: Send + Sync + std::fmt::Debug {
         file: &FileLocation,
         duration_ms: Option<u64>,
     ) -> Result<DeepAnalysis, AnalyzeError>;
+
+    /// The Chromaprint fingerprint of the first audio track from `from_ms` over `length_ms`.
+    async fn fingerprint(
+        &self,
+        file: &FileLocation,
+        from_ms: u64,
+        length_ms: u64,
+    ) -> Result<Fingerprint, AnalyzeError>;
+
+    /// How the first video track's key frames look from `from_ms` to the end.
+    async fn frame_signals(
+        &self,
+        file: &FileLocation,
+        from_ms: u64,
+    ) -> Result<FrameSignals, AnalyzeError>;
+}
+
+/// Where a file a library recorded is, through its roots: an error saying why when it is below
+/// none of them or cannot be reached.
+pub(crate) async fn locate(
+    library: &dyn LibraryRepository,
+    files: &dyn LibraryFiles,
+    section: SectionId,
+    path: &str,
+) -> Result<FileLocation, String> {
+    let roots = library
+        .roots_for(&[section])
+        .await
+        .map_err(|error| error.to_string())?;
+    let (root, relative) = roots
+        .iter()
+        .find_map(|root| Some((root.path.as_str(), files.relative_path(&root.path, path)?)))
+        .ok_or_else(|| "below none of its library's roots".to_owned())?;
+    files
+        .locate(root, &relative)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// A part storage already holds, as the skip rule compares it.

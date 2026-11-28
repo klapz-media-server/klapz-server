@@ -803,6 +803,30 @@ impl Mutation {
         crate::settings::update_server_settings(context, input).await
     }
 
+    /// Changes settings of a library, all of them or none: one refused, nothing changes. For
+    /// the library's admins and the owners.
+    async fn update_library_settings(
+        &self,
+        context: &Context<'_>,
+        #[graphql(desc = "The library and the settings to change.")]
+        input: crate::settings::UpdateLibrarySettingsInput,
+    ) -> Result<crate::settings::UpdateLibrarySettingsPayload> {
+        crate::settings::update_library_settings(context, input).await
+    }
+
+    /// Asks for the intros or credits of a film, an episode, a season or a series to be
+    /// found again, in the background: what failed is tried again, and with `force` what was
+    /// found already, a marker set by hand aside. For the library's admins and the owners,
+    /// while the server's and the library's `markers.*.enabled` settings allow it.
+    async fn detect_markers(
+        &self,
+        context: &Context<'_>,
+        #[graphql(desc = "The item, and what to look for.")]
+        input: crate::detection::DetectMarkersInput,
+    ) -> Result<crate::detection::DetectMarkersPayload> {
+        crate::detection::detect(context, input).await
+    }
+
     /// Gives a user a role on a library, replacing the one it had. For the server's owners
     /// only.
     async fn set_library_permission(

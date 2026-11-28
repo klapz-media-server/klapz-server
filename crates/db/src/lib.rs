@@ -9,6 +9,7 @@ mod closest_store;
 pub mod collection_repository;
 mod common_fields;
 mod completion;
+pub mod detection_repository;
 pub mod entity;
 mod extra_store;
 pub mod import;
@@ -33,6 +34,7 @@ use sea_orm_migration::MigratorTrait;
 
 pub use access_repository::SqlAccessRepository;
 pub use collection_repository::SqlCollectionRepository;
+pub use detection_repository::SqlDetectionRepository;
 pub use metadata_repository::SqlMetadataRepository;
 pub use play_queue_repository::SqlPlayQueueRepository;
 pub use playback_repository::SqlPlaybackRepository;

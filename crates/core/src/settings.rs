@@ -1,12 +1,14 @@
-//! Server settings: what an owner tunes while the server runs.
+//! Settings: what an owner tunes while the server runs, for the whole server or for one
+//! library.
 //!
-//! Every setting is declared here, in [`DEFINITIONS`], with its kind and its default; storage
-//! keeps only the values an owner chose. A key is dotted lower-case words, the machinery it
-//! drives first (`transcoder.h264.preset`), and a key not declared is refused, never stored.
-//! What the process needs before it can read its database — where to listen, the database
-//! itself, secrets, directories — stays in the environment.
+//! Every setting is declared here, the server's in [`DEFINITIONS`] and a library's in
+//! [`LIBRARY_DEFINITIONS`], with its kind and its default; storage keeps only the values chosen.
+//! A key is dotted lower-case words, the machinery it drives first (`transcoder.h264.preset`),
+//! and a key not declared is refused, never stored. What the process needs before it can read
+//! its database — where to listen, the database itself, secrets, directories — stays in the
+//! environment.
 
-use crate::ids::UserId;
+use crate::ids::{SectionId, UserId};
 
 /// The longest key: a namespace and a few words.
 pub const MAX_KEY_LENGTH: usize = 96;
@@ -69,16 +71,98 @@ pub const PUBLIC_URL: SettingDefinition = SettingDefinition {
     key: "general.public_url",
     kind: SettingKind::Address,
     default: "",
-    description: "The address the server is reached at from outside its network, such as a                   domain or a tunnel leading to it: `https://media.example.com`. Empty when the                   server is only reached at the addresses it listens on.",
+    description: "The address the server is reached at from outside its network, such as a \
+                  domain or a tunnel leading to it: `https://media.example.com`. Empty when the \
+                  server is only reached at the addresses it listens on.",
 };
 
-/// Every setting, by key.
-pub const DEFINITIONS: &[SettingDefinition] = &[PUBLIC_URL, H264_PRESET];
+pub const DETECT_INTROS: SettingDefinition = SettingDefinition {
+    key: "markers.intros.enabled",
+    kind: SettingKind::Boolean,
+    default: "true",
+    description: "Whether the server finds where the intros of series' episodes start and end, \
+                  by comparing the sound of each season's episodes, so that players can offer \
+                  to skip them. A library's own `markers.intros.enabled` also has to be on. An \
+                  intro set by hand or imported is never replaced.",
+};
 
-/// The setting declared under this key.
-#[must_use]
-pub fn definition(key: &str) -> Option<&'static SettingDefinition> {
-    DEFINITIONS.iter().find(|definition| definition.key == key)
+pub const DETECT_CREDITS: SettingDefinition = SettingDefinition {
+    key: "markers.credits.enabled",
+    kind: SettingKind::Boolean,
+    default: "true",
+    description: "Whether the server finds the credits of films and episodes, from how their \
+                  last quarter looks and, for episodes, from the sound a season's endings share, \
+                  so that players can offer to skip them. A library's own \
+                  `markers.credits.enabled` also has to be on. Credits set by hand or imported \
+                  are never replaced.",
+};
+
+pub const DETECTION_CONCURRENCY: SettingDefinition = SettingDefinition {
+    key: "markers.detection.concurrency",
+    kind: SettingKind::Integer {
+        minimum: 1,
+        maximum: 8,
+    },
+    default: "1",
+    description: "How many films or seasons the intro and credits detection reads at once, each \
+                  through one ffmpeg process at a time, which decodes a file's sound or its key \
+                  frames, often over a network share. Applies from the next one started.",
+};
+
+/// Every setting of the server, by key.
+pub const DEFINITIONS: &[SettingDefinition] = &[
+    PUBLIC_URL,
+    DETECT_CREDITS,
+    DETECTION_CONCURRENCY,
+    DETECT_INTROS,
+    H264_PRESET,
+];
+
+pub const LIBRARY_DETECTS_INTROS: SettingDefinition = SettingDefinition {
+    key: "markers.intros.enabled",
+    kind: SettingKind::Boolean,
+    default: "true",
+    description: "Whether the intros of this library's series are detected, while the server's \
+                  `markers.intros.enabled` is on. Turned off, nothing already found is removed.",
+};
+
+pub const LIBRARY_DETECTS_CREDITS: SettingDefinition = SettingDefinition {
+    key: "markers.credits.enabled",
+    kind: SettingKind::Boolean,
+    default: "true",
+    description: "Whether the credits of this library's films and episodes are detected, while \
+                  the server's `markers.credits.enabled` is on. Turned off, nothing already \
+                  found is removed.",
+};
+
+/// Every setting of a library, by key.
+pub const LIBRARY_DEFINITIONS: &[SettingDefinition] =
+    &[LIBRARY_DETECTS_CREDITS, LIBRARY_DETECTS_INTROS];
+
+/// What a setting applies to: the server as a whole, or one library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SettingScope {
+    Server,
+    Library(SectionId),
+}
+
+impl SettingScope {
+    /// The settings declared for this scope.
+    #[must_use]
+    pub const fn definitions(self) -> &'static [SettingDefinition] {
+        match self {
+            Self::Server => DEFINITIONS,
+            Self::Library(_) => LIBRARY_DEFINITIONS,
+        }
+    }
+
+    /// The setting declared under this key, in this scope.
+    #[must_use]
+    pub fn definition(self, key: &str) -> Option<&'static SettingDefinition> {
+        self.definitions()
+            .iter()
+            .find(|definition| definition.key == key)
+    }
 }
 
 /// Whether `key` is written as a key must be: at least two words separated by dots, each of
@@ -195,55 +279,77 @@ pub enum SettingsError {
 
 #[async_trait::async_trait]
 pub trait SettingsRepository: Send + Sync + std::fmt::Debug {
-    /// The stored values of these keys. A key no owner set is absent.
-    async fn stored(&self, keys: &[&str]) -> Result<Vec<StoredSetting>, SettingsError>;
+    /// The stored values of these keys in this scope. A key no owner set is absent.
+    async fn stored(
+        &self,
+        scope: SettingScope,
+        keys: &[&str],
+    ) -> Result<Vec<StoredSetting>, SettingsError>;
 
-    /// Applies every change, or none.
+    /// Applies every change in this scope, or none.
     async fn apply(
         &self,
+        scope: SettingScope,
         changes: &[SettingChange],
         by: UserId,
         at: i64,
     ) -> Result<(), SettingsError>;
 }
 
-/// The settings under `namespace`, or all of them, by key.
+/// The settings of `scope` under `namespace`, or all of them, by key.
 ///
 /// # Errors
 ///
 /// When storage fails.
 pub async fn settings(
     repository: &dyn SettingsRepository,
+    scope: SettingScope,
     namespace: Option<&str>,
 ) -> Result<Vec<Setting>, SettingsError> {
-    let definitions: Vec<&'static SettingDefinition> = DEFINITIONS
+    let definitions: Vec<&'static SettingDefinition> = scope
+        .definitions()
         .iter()
         .filter(|definition| {
             namespace.is_none_or(|namespace| in_namespace(definition.key, namespace))
         })
         .collect();
-    with_stored(repository, definitions).await
+    with_stored(repository, scope, definitions).await
 }
 
-/// The value in force for one setting.
+/// The value in force for one setting of `scope`.
 ///
 /// # Errors
 ///
 /// When storage fails.
 pub async fn value_of(
     repository: &dyn SettingsRepository,
+    scope: SettingScope,
     definition: &'static SettingDefinition,
 ) -> Result<String, SettingsError> {
     let stored = repository
-        .stored(&[definition.key])
+        .stored(scope, &[definition.key])
         .await?
         .into_iter()
         .next();
     Ok(Setting { definition, stored }.value())
 }
 
+/// Whether a boolean setting of `scope` is on.
+///
+/// # Errors
+///
+/// When storage fails.
+pub async fn is_on(
+    repository: &dyn SettingsRepository,
+    scope: SettingScope,
+    definition: &'static SettingDefinition,
+) -> Result<bool, SettingsError> {
+    Ok(value_of(repository, scope, definition).await? == "true")
+}
+
 async fn with_stored(
     repository: &dyn SettingsRepository,
+    scope: SettingScope,
     definitions: Vec<&'static SettingDefinition>,
 ) -> Result<Vec<Setting>, SettingsError> {
     if definitions.is_empty() {
@@ -253,7 +359,7 @@ async fn with_stored(
         .iter()
         .map(|definition| definition.key)
         .collect();
-    let mut stored = repository.stored(&keys).await?;
+    let mut stored = repository.stored(scope, &keys).await?;
     Ok(definitions
         .into_iter()
         .map(|definition| Setting {
@@ -288,6 +394,7 @@ pub struct Rejected {
 /// When storage fails.
 pub async fn update_settings(
     repository: &dyn SettingsRepository,
+    scope: SettingScope,
     updates: &[SettingUpdate],
     by: UserId,
     at: i64,
@@ -295,7 +402,8 @@ pub async fn update_settings(
     let mut changes = Vec::with_capacity(updates.len());
     let mut rejected = Vec::new();
     for (index, update) in updates.iter().enumerate() {
-        let checked = definition(&update.key)
+        let checked = scope
+            .definition(&update.key)
             .ok_or(SettingError::UnknownSetting)
             .and_then(|definition| {
                 if updates[..index]
@@ -322,14 +430,14 @@ pub async fn update_settings(
     if !rejected.is_empty() {
         return Ok(Err(rejected));
     }
-    repository.apply(&changes, by, at).await?;
+    repository.apply(scope, &changes, by, at).await?;
     let named = changes
         .iter()
         .filter_map(|change| match change {
-            SettingChange::Set { key, .. } | SettingChange::Reset { key } => definition(key),
+            SettingChange::Set { key, .. } | SettingChange::Reset { key } => scope.definition(key),
         })
         .collect();
-    Ok(Ok(with_stored(repository, named).await?))
+    Ok(Ok(with_stored(repository, scope, named).await?))
 }
 
 #[cfg(test)]
@@ -342,7 +450,13 @@ mod tests {
 
     #[test]
     fn every_definition_is_well_formed() {
-        for (index, definition) in DEFINITIONS.iter().enumerate() {
+        for definitions in [DEFINITIONS, LIBRARY_DEFINITIONS] {
+            definitions_are_well_formed(definitions);
+        }
+    }
+
+    fn definitions_are_well_formed(definitions: &[SettingDefinition]) {
+        for (index, definition) in definitions.iter().enumerate() {
             assert!(is_valid_key(definition.key), "{}", definition.key);
             assert_eq!(
                 definition.check(definition.default).as_deref(),
@@ -351,7 +465,7 @@ mod tests {
                 definition.key
             );
             assert!(!definition.description.is_empty(), "{}", definition.key);
-            if let Some(next) = DEFINITIONS.get(index + 1) {
+            if let Some(next) = definitions.get(index + 1) {
                 assert!(definition.key < next.key, "{} out of order", next.key);
             }
         }
@@ -488,6 +602,7 @@ mod tests {
 
         let refused = update_settings(
             &repository,
+            SettingScope::Server,
             &[
                 update(H264_PRESET.key, Some("slow")),
                 update("transcoder.h265.preset", Some("slow")),
@@ -513,12 +628,15 @@ mod tests {
             ]
         );
         assert_eq!(
-            value_of(&repository, &H264_PRESET).await.unwrap(),
+            value_of(&repository, SettingScope::Server, &H264_PRESET)
+                .await
+                .unwrap(),
             "veryfast"
         );
 
         let applied = update_settings(
             &repository,
+            SettingScope::Server,
             &[update(H264_PRESET.key, Some(" slow"))],
             owner,
             200,
@@ -531,13 +649,21 @@ mod tests {
         let stored = applied[0].stored.as_ref().unwrap();
         assert_eq!((stored.updated_at, stored.updated_by), (200, Some(owner)));
 
-        let reset = update_settings(&repository, &[update(H264_PRESET.key, None)], owner, 300)
-            .await
-            .unwrap()
-            .unwrap();
+        let reset = update_settings(
+            &repository,
+            SettingScope::Server,
+            &[update(H264_PRESET.key, None)],
+            owner,
+            300,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(reset[0].stored, None);
         assert_eq!(
-            value_of(&repository, &H264_PRESET).await.unwrap(),
+            value_of(&repository, SettingScope::Server, &H264_PRESET)
+                .await
+                .unwrap(),
             "veryfast"
         );
     }
@@ -552,15 +678,24 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            keys(settings(&repository, Some("transcoder")).await.unwrap()),
+            keys(
+                settings(&repository, SettingScope::Server, Some("transcoder"))
+                    .await
+                    .unwrap()
+            ),
             [H264_PRESET.key]
         );
-        assert!(settings(&repository, Some("transcode"))
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            settings(&repository, SettingScope::Server, Some("transcode"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
-            settings(&repository, None).await.unwrap().len(),
+            settings(&repository, SettingScope::Server, None)
+                .await
+                .unwrap()
+                .len(),
             DEFINITIONS.len()
         );
     }

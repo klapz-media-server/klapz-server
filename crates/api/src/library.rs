@@ -321,6 +321,29 @@ impl Library {
             .last_failure(self.section.id))
     }
 
+    /// The library's own settings, such as whether its intros and credits are detected, each
+    /// with the value in force. Empty for anyone but the library's admins and the owners.
+    async fn settings(
+        &self,
+        context: &Context<'_>,
+        #[graphql(
+            desc = "Only the settings whose key is this or starts with it and a dot, \
+                          such as `markers`."
+        )]
+        namespace: Option<String>,
+        #[graphql(desc = "Returns the settings after this cursor.")] after: Option<String>,
+        #[graphql(desc = "Returns at most this many settings, 500 at most.")] first: Option<i32>,
+    ) -> Result<
+        async_graphql::connection::Connection<
+            crate::cursor::OpaqueCursor,
+            crate::settings::LibrarySettingObject,
+            async_graphql::connection::EmptyFields,
+            async_graphql::connection::EmptyFields,
+        >,
+    > {
+        crate::settings::library_settings(context, self.section.id, namespace, after, first).await
+    }
+
     /// How far the library's files are read. Null for a kind this server does not scan.
     async fn analysis(
         &self,

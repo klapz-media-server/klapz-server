@@ -30,6 +30,8 @@ pub mod item_title_key;
 pub mod item_title_word;
 pub mod library_permission;
 pub mod library_section;
+pub mod library_setting;
+pub mod marker_detection;
 pub mod media;
 pub mod media_analysis;
 pub mod media_part;

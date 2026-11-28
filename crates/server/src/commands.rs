@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use klapz_core::detection::BackgroundDetection;
 use klapz_core::files::LibraryFiles;
 use klapz_core::files::RelativePath;
 use klapz_core::library::{
@@ -14,7 +15,8 @@ use klapz_core::source_metadata::{match_library, MetadataSources, SourceMetadata
 use klapz_core::{LibraryRepository, SectionId};
 use klapz_db::repository::{create_library, NewLibrary};
 use klapz_db::{
-    DatabaseConnection, SqlLibraryRepository, SqlScanRepository, SqlSourceMetadataRepository,
+    DatabaseConnection, SqlDetectionRepository, SqlLibraryRepository, SqlScanRepository,
+    SqlSettingsRepository, SqlSourceMetadataRepository,
 };
 
 use crate::analyzer::MediaReader;
@@ -25,6 +27,7 @@ const LIBRARY_USAGE: &str =
 const SCAN_USAGE: &str =
     "usage: klapz-server scan LIBRARY_ID [--force] [--root ROOT --below DIRECTORY]";
 const MATCH_USAGE: &str = "usage: klapz-server match LIBRARY_ID [--force]";
+const DETECT_USAGE: &str = "usage: klapz-server detect LIBRARY_ID";
 
 /// TMDB for films and TVDB for series, each when it has a key.
 pub fn metadata_sources(
@@ -263,6 +266,38 @@ pub async fn scan(
         Err(SourceMetadataError::UnsupportedKind | SourceMetadataError::NoSource) => {}
         Err(error) => return Err(error.into()),
     }
+    // And its intros and credits found, once its files are read.
+    detect_library(connection, section).await
+}
+
+/// `detect`: the intros and credits a library awaits, found in this process, as its settings
+/// and the server's allow.
+pub async fn detect(
+    connection: &DatabaseConnection,
+    arguments: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let [section] = arguments else {
+        return Err(DETECT_USAGE.into());
+    };
+    let section = SectionId::new(section.parse().map_err(|_| DETECT_USAGE)?);
+    detect_library(connection, section).await
+}
+
+async fn detect_library(
+    connection: &DatabaseConnection,
+    section: SectionId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let library: Arc<dyn LibraryRepository> =
+        Arc::new(SqlLibraryRepository::new(connection.clone()));
+    let detection = BackgroundDetection::new(
+        Arc::new(SqlDetectionRepository::new(connection.clone())),
+        library,
+        Arc::new(LocalFiles),
+        Arc::new(MediaReader::from_env()),
+        Arc::new(SqlSettingsRepository::new(connection.clone())),
+    );
+    detection.detect_library(section).await?;
+    println!("intros and credits detected");
     Ok(())
 }
 

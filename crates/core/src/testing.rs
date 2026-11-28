@@ -3986,6 +3986,14 @@ pub struct RecordedScans {
     /// The files a test says cannot be read yet, and those a player had read.
     pub unread: std::sync::Mutex<Vec<crate::ids::PartId>>,
     pub read_now: std::sync::Mutex<Vec<crate::ids::PartId>>,
+    /// What detection was asked for: the item, the kinds, whether forced.
+    pub detections: std::sync::Mutex<
+        Vec<(
+            crate::ids::RatingKey,
+            Vec<crate::detection::DetectionKind>,
+            bool,
+        )>,
+    >,
 }
 
 #[async_trait::async_trait]
@@ -4051,6 +4059,20 @@ impl crate::scan::ScanControl for RecordedScans {
 
     fn files(&self) -> &dyn crate::files::LibraryFiles {
         &self.directories
+    }
+
+    async fn detect_markers(
+        &self,
+        _section: SectionId,
+        item: crate::ids::RatingKey,
+        kinds: &[crate::detection::DetectionKind],
+        force: bool,
+    ) -> Result<bool, crate::detection::DetectionError> {
+        self.detections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((item, kinds.to_vec(), force));
+        Ok(true)
     }
 }
 
@@ -4217,14 +4239,27 @@ pub async fn read_queued(
     }
 }
 
-/// Server settings held in memory.
+/// Settings held in memory, the server's and every library's.
 #[derive(Debug, Default)]
 pub struct InMemorySettings {
-    stored: std::sync::Mutex<Vec<crate::settings::StoredSetting>>,
+    stored: std::sync::Mutex<
+        Vec<(
+            crate::settings::SettingScope,
+            crate::settings::StoredSetting,
+        )>,
+    >,
 }
 
 impl InMemorySettings {
-    fn stored_rows(&self) -> std::sync::MutexGuard<'_, Vec<crate::settings::StoredSetting>> {
+    fn stored_rows(
+        &self,
+    ) -> std::sync::MutexGuard<
+        '_,
+        Vec<(
+            crate::settings::SettingScope,
+            crate::settings::StoredSetting,
+        )>,
+    > {
         self.stored
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -4235,18 +4270,20 @@ impl InMemorySettings {
 impl crate::settings::SettingsRepository for InMemorySettings {
     async fn stored(
         &self,
+        scope: crate::settings::SettingScope,
         keys: &[&str],
     ) -> Result<Vec<crate::settings::StoredSetting>, crate::settings::SettingsError> {
         Ok(self
             .stored_rows()
             .iter()
-            .filter(|row| keys.contains(&row.key.as_str()))
-            .cloned()
+            .filter(|(of, row)| *of == scope && keys.contains(&row.key.as_str()))
+            .map(|(_, row)| row.clone())
             .collect())
     }
 
     async fn apply(
         &self,
+        scope: crate::settings::SettingScope,
         changes: &[crate::settings::SettingChange],
         by: crate::ids::UserId,
         at: i64,
@@ -4257,14 +4294,17 @@ impl crate::settings::SettingsRepository for InMemorySettings {
             let key = match change {
                 SettingChange::Set { key, .. } | SettingChange::Reset { key } => *key,
             };
-            rows.retain(|row| row.key != key);
+            rows.retain(|(of, row)| *of != scope || row.key != key);
             if let SettingChange::Set { value, .. } = change {
-                rows.push(StoredSetting {
-                    key: key.to_owned(),
-                    value: value.clone(),
-                    updated_at: at,
-                    updated_by: Some(by),
-                });
+                rows.push((
+                    scope,
+                    StoredSetting {
+                        key: key.to_owned(),
+                        value: value.clone(),
+                        updated_at: at,
+                        updated_by: Some(by),
+                    },
+                ));
             }
         }
         Ok(())

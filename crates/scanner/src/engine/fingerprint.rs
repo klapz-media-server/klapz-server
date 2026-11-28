@@ -1,4 +1,5 @@
-//! Chromaprint fingerprints, what intro detection compares across a season's episodes.
+//! Chromaprint fingerprints, what intro and credits detection compare across a season's
+//! episodes.
 
 use std::path::Path;
 
@@ -17,9 +18,9 @@ const ITEM_DURATION_US: u64 = 123_810;
 /// others' first half.
 const MIN_LENGTH_MS: u64 = 600_000;
 
-/// Fingerprints the start of an audio track — the first one when `track` is `None` — over
+/// Fingerprints an audio track — the first one when `track` is `None` — from `from_ms` over
 /// `length_ms`, or by the reference's measured rule when `None`: half the duration, at least
-/// ten minutes, at most all of it.
+/// ten minutes, at most all of it. Values count from `from_ms`.
 ///
 /// ffmpeg-plex computes it, built with Chromaprint and its bundled FFT on every platform, so
 /// that a file has one fingerprint wherever it was read: the values `fpcalc -raw` prints, what
@@ -33,6 +34,7 @@ pub async fn fingerprint(
     tools: &Tools,
     path: &Path,
     track: Option<u32>,
+    from_ms: u64,
     length_ms: Option<u64>,
 ) -> Result<Fingerprint, ScanError> {
     let track = loudness::audio_track(tools, path, track).await?;
@@ -45,7 +47,10 @@ pub async fn fingerprint(
         Command::new(&tools.ffmpeg)
             .args(["-hide_banner", "-nostats", "-loglevel", "error"])
             // The progress report's last `out_time_us` is how much audio reached the muxer.
-            .args(["-progress", "pipe:2", "-i"])
+            .args(["-progress", "pipe:2"])
+            // Before the input, a seek: decoding starts at the key frame before it, and what
+            // precedes the point is dropped.
+            .args(["-ss", &seconds(from_ms), "-i"])
             .arg(input(path))
             .args([
                 "-map",

@@ -1582,6 +1582,88 @@ type DeleteUserPayload {
 }
 
 """
+Why `detectMarkers` was refused.
+"""
+enum DetectMarkersErrorCode {
+	"""
+	No item whose library the caller edits has this id.
+	"""
+	ITEM_NOT_FOUND
+	"""
+	Nothing finds this kind on this item: intros are a series', and only intros and credits
+	are found.
+	"""
+	NOT_DETECTED
+	"""
+	The server's or the library's `markers.*.enabled` setting is off.
+	"""
+	DETECTION_DISABLED
+}
+
+"""
+An item to look at again.
+"""
+input DetectMarkersInput {
+	"""
+	Echoed back in the payload, for the client to match the two.
+	"""
+	clientMutationId: String
+	"""
+	A film, an episode, a season or a series, as returned in its `id`; a season's or a
+	series' episodes are looked at, an episode with the rest of its season, which its
+	intro is found by. The caller must be an admin of its library or an owner.
+	"""
+	itemId: ID!
+	"""
+	`INTRO`, `CREDITS` or both; both when absent. Intros are found on series only.
+	"""
+	kinds: [MarkerKind!]
+	"""
+	Whether what detection or an import found is looked for again and replaced, rather
+	than only what failed. A marker set by hand is never replaced.
+	"""
+	force: Boolean! = false
+}
+
+"""
+What `detectMarkers` did.
+"""
+type DetectMarkersPayload {
+	"""
+	As given in the input.
+	"""
+	clientMutationId: String
+	"""
+	Whether detection was asked to look: false when refused, or when the item holds no
+	film or episode. It runs in the background; the item's `markers` change once it is
+	done.
+	"""
+	queued: Boolean!
+	"""
+	Why the request was refused. Empty on success.
+	"""
+	userErrors: [DetectMarkersUserError!]!
+}
+
+"""
+A request `detectMarkers` refused, and where in the input the reason lies.
+"""
+type DetectMarkersUserError {
+	"""
+	The path to the input field at fault.
+	"""
+	field: [String!]!
+	"""
+	What went wrong, for a person to read.
+	"""
+	message: String!
+	"""
+	What went wrong, for a program to branch on.
+	"""
+	code: DetectMarkersErrorCode!
+}
+
+"""
 A directory of the server.
 """
 type DirectoryEntry {
@@ -3529,6 +3611,24 @@ type Library implements Node {
 	"""
 	scanFailure: String
 	"""
+	The library's own settings, such as whether its intros and credits are detected, each
+	with the value in force. Empty for anyone but the library's admins and the owners.
+	"""
+	settings(
+		"""
+		Only the settings whose key is this or starts with it and a dot, such as `markers`.
+		"""
+		namespace: String,
+		"""
+		Returns the settings after this cursor.
+		"""
+		after: String,
+		"""
+		Returns at most this many settings, 500 at most.
+		"""
+		first: Int
+	): LibrarySettingConnection!
+	"""
 	How far the library's files are read. Null for a kind this server does not scan.
 	"""
 	analysis: LibraryAnalysis
@@ -4041,6 +4141,146 @@ enum LibraryRoleType {
 	Also change the library itself.
 	"""
 	ADMIN
+}
+
+type LibrarySetting {
+	"""
+	Dotted lower-case words naming it, the machinery it drives first, such as
+	`transcoder.h264.preset`. What the mutation changing it takes.
+	"""
+	key: String!
+	"""
+	What it changes, in English.
+	"""
+	description: String!
+	"""
+	What values it takes.
+	"""
+	kind: ServerSettingKind!
+	"""
+	The value in force, in its canonical form: a choice as listed, a number in
+	decimal, `true` or `false`.
+	"""
+	value: String!
+	"""
+	The value in force while nobody chose one.
+	"""
+	defaultValue: String!
+	"""
+	Whether nobody chose a value, the default being in force. A value chosen is
+	kept even when it equals the default.
+	"""
+	isDefault: Boolean!
+	"""
+	The words a `CHOICE` takes, in the order the server lists them. Null for
+	another kind.
+	"""
+	choices: [String!]
+	"""
+	The least value an `INTEGER` takes. Null for another kind.
+	"""
+	minimum: Int64
+	"""
+	The greatest value an `INTEGER` takes. Null for another kind.
+	"""
+	maximum: Int64
+	"""
+	When its value was last chosen. Null while the default is in force.
+	"""
+	updatedAt: DateTime
+	"""
+	The user who last chose its value. Null while the default is in force, and
+	when that account is gone.
+	"""
+	updatedBy: User
+}
+
+type LibrarySettingConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [LibrarySettingEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [LibrarySetting!]!
+}
+
+"""
+An edge in a connection.
+"""
+type LibrarySettingEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: LibrarySetting!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+Why a library's setting was not changed.
+"""
+enum LibrarySettingErrorCode {
+	"""
+	No library the caller administers has this id.
+	"""
+	LIBRARY_NOT_FOUND
+	"""
+	No setting of a library has this key.
+	"""
+	UNKNOWN_SETTING
+	"""
+	The value is not one this setting takes.
+	"""
+	INVALID_VALUE
+	"""
+	The same key came twice in one change.
+	"""
+	REPEATED_SETTING
+	"""
+	More than 100 settings came in one change.
+	"""
+	TOO_MANY_SETTINGS
+}
+
+"""
+One setting of a library to change.
+"""
+input LibrarySettingInput {
+	"""
+	The setting, as `LibrarySetting.key` names it.
+	"""
+	key: String!
+	"""
+	Its new value, of its kind; surrounding blanks are ignored. Null to forget the value
+	chosen, back to the default.
+	"""
+	value: String
+}
+
+"""
+A problem with what was asked of a library's settings.
+"""
+type LibrarySettingUserError {
+	"""
+	The input field at fault, as a path from the input's root: `["settings", "0", "value"]`.
+	"""
+	field: [String!]!
+	"""
+	What went wrong, for a person.
+	"""
+	message: String!
+	"""
+	What went wrong, for a program.
+	"""
+	code: LibrarySettingErrorCode!
 }
 
 type LibraryStats {
@@ -5486,6 +5726,28 @@ type Mutation {
 		"""
 		input: UpdateServerSettingsInput!
 	): UpdateServerSettingsPayload!
+	"""
+	Changes settings of a library, all of them or none: one refused, nothing changes. For
+	the library's admins and the owners.
+	"""
+	updateLibrarySettings(
+		"""
+		The library and the settings to change.
+		"""
+		input: UpdateLibrarySettingsInput!
+	): UpdateLibrarySettingsPayload!
+	"""
+	Asks for the intros or credits of a film, an episode, a season or a series to be
+	found again, in the background: what failed is tried again, and with `force` what was
+	found already, a marker set by hand aside. For the library's admins and the owners,
+	while the server's and the library's `markers.*.enabled` settings allow it.
+	"""
+	detectMarkers(
+		"""
+		The item, and what to look for.
+		"""
+		input: DetectMarkersInput!
+	): DetectMarkersPayload!
 	"""
 	Gives a user a role on a library, replacing the one it had. For the server's owners
 	only.
@@ -8285,7 +8547,7 @@ enum ServerRoleType {
 type ServerSetting {
 	"""
 	Dotted lower-case words naming it, the machinery it drives first, such as
-	`transcoder.h264.preset`. What `updateServerSettings` takes.
+	`transcoder.h264.preset`. What the mutation changing it takes.
 	"""
 	key: String!
 	"""
@@ -8297,21 +8559,22 @@ type ServerSetting {
 	"""
 	kind: ServerSettingKind!
 	"""
-	The value in force, in its canonical form: a choice as listed, a number in decimal,
-	`true` or `false`.
+	The value in force, in its canonical form: a choice as listed, a number in
+	decimal, `true` or `false`.
 	"""
 	value: String!
 	"""
-	The value in force while no owner chose one.
+	The value in force while nobody chose one.
 	"""
 	defaultValue: String!
 	"""
-	Whether no owner chose a value, the default being in force. A value an owner chose is
+	Whether nobody chose a value, the default being in force. A value chosen is
 	kept even when it equals the default.
 	"""
 	isDefault: Boolean!
 	"""
-	The words a `CHOICE` takes, in the order the server lists them. Null for another kind.
+	The words a `CHOICE` takes, in the order the server lists them. Null for
+	another kind.
 	"""
 	choices: [String!]
 	"""
@@ -8323,12 +8586,12 @@ type ServerSetting {
 	"""
 	maximum: Int64
 	"""
-	When an owner last chose its value. Null while the default is in force.
+	When its value was last chosen. Null while the default is in force.
 	"""
 	updatedAt: DateTime
 	"""
-	The owner who last chose its value. Null while the default is in force, and when that
-	account is gone.
+	The user who last chose its value. Null while the default is in force, and
+	when that account is gone.
 	"""
 	updatedBy: User
 }
@@ -9688,6 +9951,31 @@ type StreamObject {
 	The height of the picture sent, when known.
 	"""
 	height: Int
+	"""
+	The markers of what is played, as `Movie.markers` and `Episode.markers` list them: what
+	a player's "Skip intro" and "Skip credits" read, whatever the delivery. A conversion's
+	manifests carry the work's own as well — a DASH `EventStream` of scheme
+	`urn:klapz:marker`, HLS `EXT-X-DATERANGE`s of that class — for players that read them
+	there.
+	"""
+	markers(
+		"""
+		Return markers after this cursor.
+		"""
+		after: String,
+		"""
+		Return markers before this cursor.
+		"""
+		before: String,
+		"""
+		Return at most this many markers from the start of the range.
+		"""
+		first: Int,
+		"""
+		Return at most this many markers from the end of the range.
+		"""
+		last: Int
+	): MarkerConnection!
 }
 
 """
@@ -10497,6 +10785,46 @@ input UpdateLibraryInput {
 	library with it. Refused while the library is being scanned.
 	"""
 	roots: [String!]
+}
+
+"""
+Settings of one library to change together.
+"""
+input UpdateLibrarySettingsInput {
+	"""
+	Echoed back in the payload, for the client to match the two.
+	"""
+	clientMutationId: String
+	"""
+	The library, as returned in `Library.id`. The caller must be its admin or an owner.
+	"""
+	libraryId: ID!
+	"""
+	Each setting at most once, 100 at most.
+	"""
+	settings: [LibrarySettingInput!]!
+}
+
+"""
+What `updateLibrarySettings` did.
+"""
+type UpdateLibrarySettingsPayload {
+	"""
+	The value the input carried.
+	"""
+	clientMutationId: String
+	"""
+	The library, when it was found.
+	"""
+	library: Library
+	"""
+	The settings named, as they now are, in the order asked. Empty when nothing changed.
+	"""
+	settings: [LibrarySetting!]!
+	"""
+	Why nothing changed: one setting refused, none is changed. Empty when all were.
+	"""
+	userErrors: [LibrarySettingUserError!]!
 }
 
 """

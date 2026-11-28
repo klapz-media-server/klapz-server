@@ -100,7 +100,16 @@ async fn an_owner_reads_every_setting_with_its_default_in_force() {
         .iter()
         .map(|setting| setting["key"].as_str().unwrap())
         .collect();
-    assert_eq!(keys, ["general.public_url", "transcoder.h264.preset"]);
+    assert_eq!(
+        keys,
+        [
+            "general.public_url",
+            "markers.credits.enabled",
+            "markers.detection.concurrency",
+            "markers.intros.enabled",
+            "transcoder.h264.preset",
+        ]
+    );
 
     let data = run(
         &schema,
