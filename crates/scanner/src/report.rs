@@ -321,6 +321,18 @@ pub struct Chapter {
     /// The title as the file writes it, numbered or not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub declared_title: Option<String>,
+    /// Its title in each language the file states, by language as written (`fre`, `en-GB`):
+    /// ffmpeg-plex prints a Matroska chapter's every display as `title-{language}`, where
+    /// `title` keeps the last one alone. Cleared like `title`, a language at a time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub titles: Vec<ChapterTitle>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterTitle {
+    pub language: String,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

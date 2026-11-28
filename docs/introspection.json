@@ -1120,6 +1120,30 @@
               "deprecationReason": null
             },
             {
+              "name": "titles",
+              "description": "Its name in each language the file names it, by language. A Matroska chapter can carry\none per language, of which `title` is the last the file writes, as the reference reads\nit; this lists them all. Empty when the file states no language, and for a chapter\nimported from the reference, which keeps none. A language whose every chapter is only\nnumbered is left out, as `title` is then null.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "LIST",
+                  "name": null,
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "OBJECT",
+                      "name": "ChapterTitle",
+                      "ofType": null
+                    }
+                  }
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
               "name": "stated",
               "description": "What a scanned file states of the chapter: its title as written, numbered or not, and\nits start to the microsecond, where `title` and `startMs` are the reference's reading.",
               "args": [],
@@ -1279,6 +1303,29 @@
         },
         {
           "kind": "ENUM",
+          "name": "ChapterSignalType",
+          "description": "How a conversion's manifest signals the item's chapters. Neither is a standard of its\nprotocol, which defines none: each is the convention players of that protocol read.",
+          "fields": null,
+          "inputFields": null,
+          "interfaces": null,
+          "enumValues": [
+            {
+              "name": "APPLE_SESSION_DATA",
+              "description": "Apple's convention for HLS: the master playlist names a JSON document of the chapters,\n`EXT-X-SESSION-DATA` with `DATA-ID=\"com.apple.hls.chapters\"`, each chapter with its\nstart, duration and titles, one per language the file names it in.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "SCTE35",
+              "description": "For DASH, an `EventStream` of SCTE-35 segmentation descriptors in XML\n(`urn:scte:scte35:2013:xml`): a Chapter Start (`0x20`) and a Chapter End (`0x21`) per\nchapter. SCTE-35 carries no title.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "possibleTypes": null
+        },
+        {
+          "kind": "ENUM",
           "name": "ChapterSource",
           "description": "Where an item's chapters came from.",
           "fields": null,
@@ -1304,6 +1351,49 @@
               "deprecationReason": null
             }
           ],
+          "possibleTypes": null
+        },
+        {
+          "kind": "OBJECT",
+          "name": "ChapterTitle",
+          "description": "A chapter's name in one language.",
+          "fields": [
+            {
+              "name": "language",
+              "description": "The language, as a track's: two letters where it has them (`fr`), else the tag the file\nwrites (`de-1901`, `pt-BR`).",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "title",
+              "description": "The name in that language.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "inputFields": null,
+          "interfaces": [],
+          "enumValues": null,
           "possibleTypes": null
         },
         {
@@ -32677,6 +32767,24 @@
               "defaultValue": "0"
             },
             {
+              "name": "chapterSignals",
+              "description": "How the manifest signals the item's chapters, each signal for its own protocol: none\nwhen left out or empty, nothing either when the item has no chapters. A signal of\nanother protocol, or any for direct play, which has no manifest, is refused.",
+              "type": {
+                "kind": "LIST",
+                "name": null,
+                "ofType": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "ENUM",
+                    "name": "ChapterSignalType",
+                    "ofType": null
+                  }
+                }
+              },
+              "defaultValue": null
+            },
+            {
               "name": "key",
               "description": "The client's own name for this stream: a later start under it replaces this one. A\nfresh name when left out.",
               "type": {
@@ -33148,6 +33256,12 @@
             {
               "name": "SUPERSEDED",
               "description": "A start of the same playback asked for after this one has replaced it.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "CHAPTER_SIGNAL_UNSUPPORTED",
+              "description": "A chapter signal asked for is not one of the protocol's, or the stream has no manifest.",
               "isDeprecated": false,
               "deprecationReason": null
             },

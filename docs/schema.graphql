@@ -390,6 +390,14 @@ type Chapter implements Node {
 	"""
 	title: String
 	"""
+	Its name in each language the file names it, by language. A Matroska chapter can carry
+	one per language, of which `title` is the last the file writes, as the reference reads
+	it; this lists them all. Empty when the file states no language, and for a chapter
+	imported from the reference, which keeps none. A language whose every chapter is only
+	numbered is left out, as `title` is then null.
+	"""
+	titles: [ChapterTitle!]!
+	"""
 	What a scanned file states of the chapter: its title as written, numbered or not, and
 	its start to the microsecond, where `title` and `startMs` are the reference's reading.
 	"""
@@ -430,6 +438,25 @@ type ChapterEdge {
 }
 
 """
+How a conversion's manifest signals the item's chapters. Neither is a standard of its
+protocol, which defines none: each is the convention players of that protocol read.
+"""
+enum ChapterSignalType {
+	"""
+	Apple's convention for HLS: the master playlist names a JSON document of the chapters,
+	`EXT-X-SESSION-DATA` with `DATA-ID="com.apple.hls.chapters"`, each chapter with its
+	start, duration and titles, one per language the file names it in.
+	"""
+	APPLE_SESSION_DATA
+	"""
+	For DASH, an `EventStream` of SCTE-35 segmentation descriptors in XML
+	(`urn:scte:scte35:2013:xml`): a Chapter Start (`0x20`) and a Chapter End (`0x21`) per
+	chapter. SCTE-35 carries no title.
+	"""
+	SCTE35
+}
+
+"""
 Where an item's chapters came from.
 """
 enum ChapterSource {
@@ -445,6 +472,21 @@ enum ChapterSource {
 	A metadata agent's, over the file's.
 	"""
 	MIXED
+}
+
+"""
+A chapter's name in one language.
+"""
+type ChapterTitle {
+	"""
+	The language, as a track's: two letters where it has them (`fr`), else the tag the file
+	writes (`de-1901`, `pt-BR`).
+	"""
+	language: String!
+	"""
+	The name in that language.
+	"""
+	title: String!
 }
 
 """
@@ -12487,6 +12529,12 @@ input StartStreamInput {
 	"""
 	positionMs: Int! = 0
 	"""
+	How the manifest signals the item's chapters, each signal for its own protocol: none
+	when left out or empty, nothing either when the item has no chapters. A signal of
+	another protocol, or any for direct play, which has no manifest, is refused.
+	"""
+	chapterSignals: [ChapterSignalType!]
+	"""
 	The client's own name for this stream: a later start under it replaces this one. A
 	fresh name when left out.
 	"""
@@ -12687,6 +12735,10 @@ enum StreamErrorCode {
 	A start of the same playback asked for after this one has replaced it.
 	"""
 	SUPERSEDED
+	"""
+	A chapter signal asked for is not one of the protocol's, or the stream has no manifest.
+	"""
+	CHAPTER_SIGNAL_UNSUPPORTED
 	"""
 	The file's media could not be read yet — it cannot be opened, the media tools cannot
 	run, or it took too long — so nothing tells how to play it. The analysis reads it later.

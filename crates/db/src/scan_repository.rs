@@ -13,7 +13,7 @@
 
 mod analysis;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use klapz_core::chapter::ChapterSource;
@@ -33,9 +33,10 @@ use sea_orm::{
 
 use crate::entity::media_task::{HEADERS, PACKETS, PREVIEW_THUMBNAILS, SUBTITLES};
 use crate::entity::{
-    collection, collection_entry, extra, extra_media, extra_track, item_chapter, item_marker,
-    library_section, media, media_part, media_stream, media_task, metadata_item, part_side_stream,
-    play_queue_entry, playlist_entry, stream_dolby_vision, track_choice,
+    collection, collection_entry, extra, extra_media, extra_track, item_chapter,
+    item_chapter_title, item_marker, library_section, media, media_part, media_stream, media_task,
+    metadata_item, part_side_stream, play_queue_entry, playlist_entry, stream_dolby_vision,
+    track_choice,
 };
 use crate::{chapter_store, write};
 use analysis::MediaSummary;
@@ -360,10 +361,15 @@ impl ScanRepository for SqlScanRepository {
         .await
         .map_err(storage)?;
         if let Some(item) = described {
-            let chapters = analysis
-                .map(|analysis| chapter_rows(item, analysis))
+            let (chapters, titles) = analysis
+                .map(|analysis| {
+                    (
+                        chapter_rows(item, analysis),
+                        chapter_title_rows(item, analysis),
+                    )
+                })
                 .unwrap_or_default();
-            chapter_store::replace(&transaction, item, ChapterSource::Media, chapters)
+            chapter_store::replace(&transaction, item, ChapterSource::Media, chapters, titles)
                 .await
                 .map_err(storage)?;
         }
@@ -1109,6 +1115,29 @@ fn chapter_rows(item: i64, analysis: &Analysis) -> Vec<item_chapter::ActiveModel
             row.declared_start_us =
                 sea_orm::ActiveValue::Set(chapter.start_us.and_then(|us| i64::try_from(us).ok()));
             row
+        })
+        .collect()
+}
+
+/// The titles of those chapters by language, each language stored as a track's is. Two
+/// spellings of one language (`fre`, `fr`) name it once, the last one read standing.
+fn chapter_title_rows(item: i64, analysis: &Analysis) -> Vec<item_chapter_title::ActiveModel> {
+    analysis
+        .chapters
+        .iter()
+        .flat_map(|chapter| {
+            let position = i32::try_from(chapter.index).unwrap_or(i32::MAX);
+            let by_language: BTreeMap<String, &str> = chapter
+                .titles
+                .iter()
+                .filter_map(|title| {
+                    let language = analysis::language(&title.language)?;
+                    (language != "und").then_some((language, title.title.as_str()))
+                })
+                .collect();
+            by_language.into_iter().map(move |(language, title)| {
+                chapter_store::title_row(item, position, language, title.to_owned())
+            })
         })
         .collect()
 }

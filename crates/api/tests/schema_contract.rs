@@ -1845,6 +1845,110 @@ async fn text_subtitles_need_a_format_the_player_reads() {
 }
 
 #[tokio::test]
+async fn chapters_are_signalled_only_when_asked_and_in_the_protocols_own_way() {
+    let engine = Arc::new(klapz_core::testing::StubStreams::default());
+    let (version, file, tracks) = soul_media();
+    let chapter = |id: i64, index: u32, start_ms: i64, end_ms: i64, title: Option<&str>| {
+        klapz_core::chapter::Chapter {
+            id: klapz_core::ChapterId::new(id),
+            item: RatingKey::new(577_986),
+            index,
+            start_ms,
+            end_ms,
+            title: title.map(ToOwned::to_owned),
+            titles: title
+                .map(|title| klapz_core::chapter::ChapterTitle {
+                    language: "en".to_owned(),
+                    title: title.to_owned(),
+                })
+                .into_iter()
+                .collect(),
+            image_version: None,
+            stated: klapz_core::chapter::StatedChapter {
+                title: Some(format!("Chapter {index:02}")),
+                start_us: None,
+            },
+        }
+    };
+    let schema = serving(
+        Arc::clone(&engine),
+        InMemoryMetadata::new(vec![item(577_986, 4, ItemKind::Movie, "Soul", None)])
+            .with_media(vec![version], vec![file], tracks)
+            .with_chapters(vec![
+                chapter(1, 1, 0, 433_224, Some("A Day in a Life")),
+                chapter(2, 2, 433_224, 1_462_540, None),
+            ]),
+    );
+    let file = GlobalId::encode("MediaFile", 910);
+
+    let started = start(
+        &schema,
+        serde_json::json!({
+            "file": file,
+            "protocol": "HLS",
+            "chapterSignals": ["APPLE_SESSION_DATA"],
+        }),
+    )
+    .await;
+    assert_eq!(started["userErrors"], serde_json::json!([]));
+    let unasked = start(&schema, serde_json::json!({ "file": file })).await;
+    assert_eq!(unasked["userErrors"], serde_json::json!([]));
+    {
+        let orders = engine.started.lock().unwrap();
+        let titles: Vec<_> = orders[0]
+            .chapters
+            .iter()
+            .map(|chapter| (chapter.start_ms, chapter.end_ms, chapter.title.as_deref()))
+            .collect();
+        // A chapter the reference leaves unnamed keeps the number its file gives it.
+        assert_eq!(
+            titles,
+            [
+                (0, 433_224, Some("A Day in a Life")),
+                (433_224, 1_462_540, Some("Chapter 02")),
+            ]
+        );
+        assert_eq!(orders[0].chapters[0].titles[0].language, "en");
+        assert!(orders[0].chapters[1].titles.is_empty());
+        assert!(orders[1].chapters.is_empty());
+    }
+    let read = schema
+        .execute(as_owner(format!(
+            r#"{{ node(id: "{}") {{ ... on Movie {{ chapters {{ nodes {{ title titles {{ language title }} }} }} }} }} }}"#,
+            GlobalId::encode("Item", 577_986)
+        )))
+        .await;
+    assert!(read.errors.is_empty(), "{:?}", read.errors);
+    assert_eq!(
+        serde_json::to_value(read.data).unwrap()["node"]["chapters"]["nodes"],
+        serde_json::json!([
+            {
+                "title": "A Day in a Life",
+                "titles": [{ "language": "en", "title": "A Day in a Life" }],
+            },
+            { "title": null, "titles": [] },
+        ])
+    );
+
+    // Apple's signal is HLS's, SCTE-35's DASH's, and direct play has no manifest at all.
+    for input in [
+        serde_json::json!({ "file": file, "chapterSignals": ["APPLE_SESSION_DATA"] }),
+        serde_json::json!({ "file": file, "protocol": "HLS", "chapterSignals": ["SCTE35"] }),
+        serde_json::json!({ "file": file, "directPlay": true, "chapterSignals": ["SCTE35"] }),
+    ] {
+        let refused = start(&schema, input).await;
+        assert_eq!(
+            refused["userErrors"],
+            serde_json::json!([{
+                "field": ["input", "chapterSignals"],
+                "code": "CHAPTER_SIGNAL_UNSUPPORTED"
+            }])
+        );
+    }
+    assert_eq!(engine.started.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn a_stream_of_a_file_nobody_can_see_is_refused_as_a_user_error() {
     let engine = Arc::new(klapz_core::testing::StubStreams::default());
     let schema = streamable(Arc::clone(&engine));

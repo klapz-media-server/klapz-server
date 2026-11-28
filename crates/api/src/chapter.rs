@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use async_graphql::connection::{Connection, EmptyFields};
 use async_graphql::dataloader::{DataLoader, Loader};
-use async_graphql::{Context, Enum, Object, Result, ID};
+use async_graphql::{Context, Enum, Object, Result, SimpleObject, ID};
 use klapz_core::chapter::{Chapter, ChapterSource};
 use klapz_core::metadata::{MetadataError, MetadataRepository};
 use klapz_core::{ChapterId, RatingKey};
@@ -85,6 +85,22 @@ impl ChapterObject {
         self.0.title.clone()
     }
 
+    /// Its name in each language the file names it, by language. A Matroska chapter can carry
+    /// one per language, of which `title` is the last the file writes, as the reference reads
+    /// it; this lists them all. Empty when the file states no language, and for a chapter
+    /// imported from the reference, which keeps none. A language whose every chapter is only
+    /// numbered is left out, as `title` is then null.
+    async fn titles(&self) -> Vec<ChapterTitleObject> {
+        self.0
+            .titles
+            .iter()
+            .map(|title| ChapterTitleObject {
+                language: title.language.clone(),
+                title: title.title.clone(),
+            })
+            .collect()
+    }
+
     /// What a scanned file states of the chapter: its title as written, numbered or not, and
     /// its start to the microsecond, where `title` and `startMs` are the reference's reading.
     async fn stated(&self) -> StatedChapterObject {
@@ -105,6 +121,17 @@ impl ChapterObject {
             .find(|version| version.id == id)
             .map(Version))
     }
+}
+
+/// A chapter's name in one language.
+#[derive(Debug, Clone, SimpleObject)]
+#[graphql(name = "ChapterTitle")]
+pub struct ChapterTitleObject {
+    /// The language, as a track's: two letters where it has them (`fr`), else the tag the file
+    /// writes (`de-1901`, `pt-BR`).
+    pub language: String,
+    /// The name in that language.
+    pub title: String,
 }
 
 /// What a scanned file states of a chapter.

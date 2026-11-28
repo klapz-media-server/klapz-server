@@ -243,6 +243,15 @@ significant digits**, then in milliseconds: 1462.544417 s is 1462540, 247.830917
 chapters of the 38 sample files). The ten-millisecond rounding it looks like above 1000 s is the
 sixth digit.
 
+A chapter has **one title and no language**. A Matroska chapter can carry a `ChapterDisplay`
+per language; libavformat keeps the `ChapString` of the last one it reads and skips
+`ChapLanguage` (`matroska_chapter_display`, `EBML_NONE`; each string read replaces the one
+before). **Measured** on three files written by mkvmerge, displays `fre, eng`, `eng, fre` and
+`fre, eng, ger`: `Plex Transcoder.exe`, whose `avformat-60.dll` the scanner loads too,
+ffmpeg-plex's `-probe` and a stock ffprobe all give `Part`, `Partie` and `Teil`, whatever the
+library's or the client's language. The scan through the reference server itself was not run
+(it was stopped).
+
 `GET /library/metadata/{id}?includeChapters=1` publishes `<Chapter id="{tag id}"
 filter="thumb={tag id}" tag=… index=… startTimeOffset=… endTimeOffset=… thumb=…/>` after the
 tags, `tag` absent for an untitled chapter and `thumb` without an image; `includeChapters` with
@@ -255,6 +264,13 @@ copies the taggings; a scan stores the chapters of the file that describes the i
 version's first, as for its duration — with `media`, and rewrites them when that file changes.
 A stacked version's other files contribute none. The scanner applies both rules above, and the
 replay of the 38 samples compares every chapter with the reference's.
+
+Beyond the reference, the repo owner's decision: ffmpeg-plex also prints each display's string
+as `title-{language}` (ChapLanguageBCP47 when the display states one, else ChapLanguage,
+English when it states neither, `und` none), and the scan stores them in
+`item_chapter_title`, one row per chapter and language, the language as a track's (`fr`,
+`en-GB`). A language whose every title only numbers its chapters is left out, as `title` is
+cleared. `title` stays the reference's reading.
 
 ## 2. Deep analysis (`--analyze-deeply`)
 
