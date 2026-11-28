@@ -13,6 +13,10 @@ pub struct Model {
     pub client: String,
     pub client_version: String,
     pub token_digest: String,
+    /// For an OAuth grant, the digest of the client's `client_id`.
+    pub client_digest: Option<String>,
+    /// For an OAuth grant, the digest of the refresh token the current one replaced.
+    pub previous_token_digest: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }

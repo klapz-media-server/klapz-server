@@ -18,6 +18,7 @@ use klapz_core::account::{
     verify_against_nothing, verify_password, SessionKey, SignInThrottle, SignInTickets,
     PASSWORD_LENGTH, SESSION_LIFETIME_SECONDS, USERNAME_LENGTH,
 };
+use klapz_core::oauth::AuthorizationCodes;
 use klapz_core::{now_epoch, UserId};
 
 use crate::access::{require_caller, ExtensionType, UserObject, USER_TYPE};
@@ -39,6 +40,7 @@ pub struct Sessions {
     secure_cookie: bool,
     throttle: SignInThrottle,
     tickets: SignInTickets,
+    codes: AuthorizationCodes,
     hashing: tokio::sync::Semaphore,
 }
 
@@ -52,6 +54,7 @@ impl Sessions {
             secure_cookie,
             throttle: SignInThrottle::default(),
             tickets: SignInTickets::default(),
+            codes: AuthorizationCodes::default(),
             hashing: tokio::sync::Semaphore::new(CONCURRENT_HASHES),
         }
     }
@@ -66,6 +69,11 @@ impl Sessions {
     #[must_use]
     pub fn issue_sign_in_ticket(&self, user: UserId) -> String {
         self.tickets.issue(user, now_epoch())
+    }
+
+    /// The codes MCP clients' approvals wait under.
+    pub(crate) fn codes(&self) -> &AuthorizationCodes {
+        &self.codes
     }
 
     fn cookie(&self, value: &str, max_age: i64) -> String {
@@ -85,7 +93,7 @@ impl Sessions {
     }
 }
 
-fn sessions<'c>(context: &Context<'c>) -> Result<&'c Sessions> {
+pub(crate) fn sessions<'c>(context: &Context<'c>) -> Result<&'c Sessions> {
     context
         .data_opt::<Arc<Sessions>>()
         .map(AsRef::as_ref)
@@ -117,10 +125,11 @@ pub enum AccountErrorCode {
     /// The built-in `admin` account stays an active owner: it cannot be demoted, deactivated
     /// or deleted.
     BuiltInAccount,
-    /// The password is right, but the user is not connected through this extension, or its
-    /// connection is off.
+    /// The user is not connected through this extension, or its connection is off. For a
+    /// sign-in, the password was right.
     NotConnected,
-    /// The extension's clients do not sign in with a password: Plex's are handed a token.
+    /// The extension's clients do not sign in with a password: Plex's are handed a token,
+    /// MCP's are signed in through OAuth.
     NoPasswordSignIn,
     /// The ticket was used already, expired, or never issued.
     InvalidTicket,
