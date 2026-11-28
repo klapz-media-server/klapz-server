@@ -153,7 +153,7 @@ fn group(additions: &[EpisodeAddition], count: usize, horizon: i64) -> (Vec<Rece
 
     // Additions arrive newest first, so batches are created in the order of their newest
     // episode already; the sort only settles ties.
-    batches.sort_by(|left, right| right.newest.cmp(&left.newest));
+    batches.sort_by_key(|batch| std::cmp::Reverse(batch.newest));
 
     let mut seen = std::collections::HashSet::new();
     let mut entries = Vec::new();

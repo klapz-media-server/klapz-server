@@ -190,7 +190,7 @@ async fn genre_list(state: &JellyfinState, query: &Query) -> Result<Vec<Genre>, 
             }
         }
     }
-    genres.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    genres.sort_by_key(|genre| genre.name.to_lowercase());
     Ok(genres)
 }
 
@@ -359,7 +359,7 @@ async fn person_list(
             people.push(person);
         }
     }
-    people.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    people.sort_by_key(|person| person.name.to_lowercase());
     Ok(people)
 }
 
