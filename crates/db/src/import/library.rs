@@ -7,6 +7,7 @@ use sea_orm::{
 
 use super::{source_error, ImportError, PlexRow};
 use crate::entity::{library_section, section_root};
+use crate::language::canonical;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LibrarySummary {
@@ -55,7 +56,10 @@ pub async fn import(
             kind: ActiveValue::Set(kind.to_owned()),
             title: ActiveValue::Set(row.plex_get("name")?),
             title_sort: ActiveValue::Set(row.plex_text("name_sort")),
-            language: ActiveValue::Set(row.plex_get("language")?),
+            language: ActiveValue::Set({
+                let stored: String = row.plex_get("language")?;
+                canonical(Some(&stored)).unwrap_or(stored)
+            }),
             uuid: ActiveValue::Set(row.plex_get("uuid")?),
             created_at: ActiveValue::Set(row.plex_get("created_at")?),
             updated_at: ActiveValue::Set(row.plex_get("updated_at")?),
@@ -105,7 +109,7 @@ pub async fn import(
 
 /// Extracts `pr:hidden` from Plex's packed `user_fields` blob.
 ///
-/// This is the denormalized design `docs/plex-db-schema.md` records as one we reject: a
+/// This is the denormalized design `docs/plex/db-schema.md` records as one we reject: a
 /// per-section preference that should be a column lives inside a JSON string, so it cannot be
 /// queried or indexed. We unpack it once here and store it as a real column; the key is absent
 /// entirely on sections that were never hidden, which reads as `false`.

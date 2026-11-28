@@ -1,5 +1,5 @@
 //! How file and directory names become items: the reference's movie and series scanners, as
-//! measured in `docs/scanner/discovery.md`. Pure functions over names; nothing here reads a
+//! measured in `docs/plex/scanner/discovery.md`. Pure functions over names; nothing here reads a
 //! file.
 
 mod clean;
@@ -9,6 +9,7 @@ mod sidecar;
 mod stack;
 
 use crate::files::RelativePath;
+use crate::language::LanguageTag;
 use crate::scan::ShowKey;
 
 pub use ignore::IgnoreRules;
@@ -55,7 +56,7 @@ pub enum GroupedKind {
 pub struct SidecarMatch {
     /// Index into the `siblings` given.
     pub index: usize,
-    pub language: Option<String>,
+    pub language: Option<LanguageTag>,
     pub forced: bool,
     pub hearing_impaired: bool,
 }

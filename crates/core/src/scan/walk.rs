@@ -1,6 +1,6 @@
 //! One scan of a library: walk, compare, group, write, and queue what is to be read.
 //!
-//! The order of `docs/scanner/discovery.md` §2: each directory's media files are compared with
+//! The order of `docs/plex/scanner/discovery.md` §2: each directory's media files are compared with
 //! the parts storage holds for it, and a directory whose files all match by name, size and
 //! modification time is skipped whole. Elsewhere a known path keeps its item (rewritten when
 //! the file changed), new files are grouped into items, and whatever was known below the
@@ -516,7 +516,7 @@ pub(super) mod tests {
     use crate::files::{Entry, FileLocation};
     use crate::ids::{MediaId, RatingKey};
     use crate::library::{LibrarySection, SectionRoot};
-    use crate::scan::{AnalysisProgress, QueueFilter, QueuedFile, Stored};
+    use crate::scan::{AnalysisProgress, MediaTask, QueueFilter, QueuedFile, Stored};
     use crate::testing::InMemoryLibrary;
 
     /// A directory tree in memory: paths below the root, with size and time.
@@ -770,9 +770,14 @@ pub(super) mod tests {
             Ok(Stored::Stale)
         }
 
+        async fn finish_task(&self, _file: &QueuedFile) -> Result<Stored, ScanError> {
+            Ok(Stored::Stale)
+        }
+
         async fn analysis_progress(
             &self,
             _section: SectionId,
+            _counted: &[MediaTask],
         ) -> Result<AnalysisProgress, ScanError> {
             Ok(AnalysisProgress::default())
         }
@@ -806,7 +811,7 @@ pub(super) mod tests {
             kind,
             title: "Films".to_owned(),
             title_sort: None,
-            language: "fr-FR".to_owned(),
+            language: crate::language::LanguageTag::parse("fr-FR").unwrap(),
             uuid: "uuid".to_owned(),
             created_at: 0,
             updated_at: 0,
