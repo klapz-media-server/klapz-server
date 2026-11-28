@@ -50,6 +50,8 @@ fn schema(scans: Arc<RecordedScans>) -> ApiSchema {
         streams: Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans,
         matching: None,
     })

@@ -205,9 +205,8 @@ impl StartStreamInput {
 
     fn subtitle_output(
         &self,
-        track: &MediaStream,
+        track: StreamTrack,
     ) -> std::result::Result<Option<SubtitleOutput>, StreamUserError> {
-        let track = StreamTrack::of(track);
         Ok(match self.subtitles {
             SubtitleDeliveryType::None => None,
             SubtitleDeliveryType::Burn => Some(SubtitleOutput::Burn {
@@ -500,7 +499,7 @@ async fn prepare(
     let Some(item) = crate::schema::readable_item(context, version.item_id).await? else {
         return refused("file", StreamErrorCode::FileNotFound);
     };
-    let streams = api.metadata.streams_for(&[file.id]).await?;
+    let streams = crate::translation::tracks_of(api, &[file.id]).await?;
     let selected = selected_tracks(
         &streams,
         crate::watch::track_choice_of(context, file.id).await?,
@@ -529,19 +528,23 @@ async fn prepare(
         },
         None => chosen(StreamKind::Subtitle, selected.subtitle),
     };
-    let subtitle = match subtitle.map(|track| input.subtitle_output(track)) {
-        None => None,
-        Some(Ok(output)) => output,
-        Some(Err(error)) => return Ok(Err(error)),
-    };
-
-    let roots = api
+    let roots: Vec<String> = api
         .library
         .roots_for(&[item.section_id])
         .await?
         .into_iter()
         .map(|root| root.path)
         .collect();
+    let work = crate::translation::work_of(&item);
+    let engine_track = |stream: &MediaStream| {
+        crate::translation::stream_track(stream, &streams, &file, &roots, work.as_deref())
+    };
+    let subtitle = match subtitle.map(|track| input.subtitle_output(engine_track(track))) {
+        None => None,
+        Some(Ok(output)) => output,
+        Some(Err(error)) => return Ok(Err(error)),
+    };
+
     let key = input
         .key
         .clone()
@@ -555,15 +558,16 @@ async fn prepare(
                 .map(|playback| caller.session_key(playback)),
             source: StreamSource {
                 path: file.path.clone(),
-                roots,
+                roots: roots.clone(),
                 width: version.width,
                 height: version.height,
                 bitrate: version.bitrate,
                 frame_rate: version.frame_rate,
                 duration_ms: version.duration_ms.or(file.duration_ms),
+                content_hash: file.content_hash.clone(),
                 video: StreamTrack::of(video),
                 audio: StreamTrack::of(audio),
-                subtitles: embedded_subtitles(&streams).map(StreamTrack::of).collect(),
+                subtitles: embedded_subtitles(&streams).map(engine_track).collect(),
             },
             delivery: input.delivery(),
             limits: input.limits(),
@@ -580,7 +584,8 @@ async fn prepare(
     }))
 }
 
-/// The subtitle tracks inside the file, sidecars aside: those a conversion extracts.
+/// The subtitle tracks inside the file, sidecars aside, and its translations: those a
+/// conversion serves beside it.
 fn embedded_subtitles(streams: &[MediaStream]) -> impl Iterator<Item = &MediaStream> {
     streams
         .iter()

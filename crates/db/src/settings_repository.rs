@@ -116,11 +116,11 @@ mod tests {
             "veryfast"
         );
 
-        update_settings(&repository, &[update(Some("slow"))], first, 10)
+        update_settings(&repository, None, &[update(Some("slow"))], first, 10)
             .await
             .unwrap()
             .unwrap();
-        update_settings(&repository, &[update(Some("medium"))], second, 20)
+        update_settings(&repository, None, &[update(Some("medium"))], second, 20)
             .await
             .unwrap()
             .unwrap();
@@ -134,7 +134,7 @@ mod tests {
             }]
         );
 
-        update_settings(&repository, &[update(None)], first, 30)
+        update_settings(&repository, None, &[update(None)], first, 30)
             .await
             .unwrap()
             .unwrap();

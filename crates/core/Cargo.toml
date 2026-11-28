@@ -6,8 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+aes-gcm.workspace = true
 argon2.workspace = true
 async-trait.workspace = true
+base64.workspace = true
 jsonwebtoken.workspace = true
 # The analysis of a file, which the scan stores; only its types.
 klapz-scanner.workspace = true

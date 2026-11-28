@@ -119,6 +119,7 @@ fragment TrackFields on MediaStream {
   isForced
   isExternal
   sidecar { path }
+  translation { language }
   offsetMs
   title
   streamIdentifier
@@ -1318,6 +1319,12 @@ impl GqlPart {
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct GqlTranslation {
+    /// ISO 639-1.
+    pub language: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct GqlTrackRef {
     pub id: String,
@@ -1337,6 +1344,8 @@ pub struct GqlStream {
     pub is_forced: bool,
     pub is_external: bool,
     pub sidecar: Option<GqlSidecar>,
+    /// Set on a subtitle a language model translates.
+    pub translation: Option<GqlTranslation>,
     pub offset_ms: i32,
     pub title: Option<String>,
     pub stream_identifier: Option<i32>,

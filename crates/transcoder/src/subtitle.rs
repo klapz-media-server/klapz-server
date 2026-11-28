@@ -4,23 +4,32 @@
 //! A player gets a whole track at once, on the media's timeline, whatever the stream it goes
 //! with is doing: a seek or a change of quality restarts the stream's process but not this.
 //! A stream's start extracts every text track of its file in the formats its player reads, and
-//! what was extracted is kept on disk, in a directory per file below the transcoder's, so that
-//! switching to another track finds it ready.
+//! what was extracted is kept on disk, in a directory per file below the subtitles' own, so
+//! that switching to another track finds it ready. The extraction itself is
+//! `klapz_scanner`'s, the one engine that reads a subtitle out of a file; this keeps where its
+//! results go, shares a pass between whoever waits for it and prunes what nobody reads.
+//!
+//! A file's directory is named after its content's hash, so that what was extracted follows the
+//! file through a rename and a changed file gets a directory of its own; a file without one is
+//! named by its path, its size and modification time in each name. Translations are kept in
+//! the same directory (`{source}_ai_{language}.srt`, `server::translations`) and are never
+//! pruned: each one cost a provider's work.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use klapz_scanner::{StreamCopy, SubtitleTarget, SubtitleTrack, Tools};
 use sha2::{Digest as _, Sha256};
-use tokio::process::Command;
 use tokio::sync::{watch, Semaphore};
 use tokio::task::AbortHandle;
 
 use crate::plan::Track;
 use crate::TranscodeError;
+
+pub use klapz_scanner::{is_image, is_teletext, is_text, SubtitleFormat};
 
 /// The most an extracted text subtitle may weigh. A film's run to some hundred kilobytes; ASS
 /// karaoke a few megabytes.
@@ -30,133 +39,35 @@ const MAX_TEXT_BYTES: u64 = 32 * 1024 * 1024;
 /// kilobytes, so a film's two thousand some 25 megabytes.
 const MAX_TTML_BYTES: u64 = 128 * 1024 * 1024;
 
-/// What every file's subtitles may weigh together: a film's tracks weigh some hundred
+/// What every file's extracted subtitles may weigh together: a film's tracks weigh some hundred
 /// kilobytes each, a broadcast's teletext stream kept as it is some 60 megabytes.
 const MAX_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// How often the subtitles are brought back within their budget.
 const PRUNE_EVERY: Duration = Duration::from_secs(10 * 60);
 
-/// How a file's directory of subtitles begins, below the transcoder's.
-const SUBTITLE_DIRECTORY: &str = "subtitle-";
-
 /// How what a pass is writing begins, and how old it is when no pass can still be writing it:
 /// an older transcoder reads a whole file, which over a share takes minutes.
-const PARTIAL: &str = ".partial-";
+pub const PARTIAL: &str = ".partial-";
 const ABANDONED_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
 
-/// A format a player reads subtitles in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SubtitleFormat {
-    Ass,
-    WebVtt,
-    Srt,
-    /// TTML holding pictures: IMSC1 Image's regions, each image in Base64 in the document, as
-    /// ffmpeg-plex's `imsc_image` muxer writes them from v8.1.3-69.
-    Ttml,
+/// What a translation's name holds, which pruning never removes.
+pub const TRANSLATION_MARK: &str = "_ai_";
+
+const fn max_bytes(format: SubtitleFormat) -> u64 {
+    match format {
+        SubtitleFormat::Ttml => MAX_TTML_BYTES,
+        SubtitleFormat::Ass | SubtitleFormat::WebVtt | SubtitleFormat::Srt => MAX_TEXT_BYTES,
+    }
 }
 
-/// Whether a track of this codec is text the transcoder converts into any of the text formats.
-#[must_use]
-pub fn is_text(codec: &str) -> bool {
-    matches!(
-        codec,
-        "srt" | "subrip" | "ass" | "ssa" | "mov_text" | "webvtt" | "vtt" | "text"
-    )
-}
-
-/// Whether a track of this codec is a broadcast's teletext, whose subtitles libzvbi decodes
-/// into text from one of its pages. Not text to every command: only extraction decodes it as
-/// such, so it is neither burned in nor drawn with libass.
-#[must_use]
-pub fn is_teletext(codec: &str) -> bool {
-    matches!(codec, "dvb_teletext")
-}
-
-/// Whether a track of this codec is pictures, from a Blu-ray, a DVD or a broadcast.
-#[must_use]
-pub fn is_image(codec: &str) -> bool {
-    matches!(
-        codec,
-        "pgs"
-            | "hdmv_pgs_subtitle"
-            | "vobsub"
-            | "dvd_subtitle"
-            | "dvdsub"
-            | "dvb_subtitle"
-            | "dvbsub"
-            | "xsub"
-    )
-}
-
-impl SubtitleFormat {
-    /// Whether a track of this codec converts into this format: text into text, pictures into
-    /// TTML.
-    #[must_use]
-    pub fn holds(self, codec: &str) -> bool {
-        match self {
-            Self::Ttml => is_image(codec),
-            Self::Ass | Self::WebVtt | Self::Srt => is_text(codec) || is_teletext(codec),
-        }
-    }
-
-    /// The format a track already is, for those whose packets go into a file of it untouched.
-    fn of_codec(codec: &str) -> Option<Self> {
-        match codec {
-            "ass" => Some(Self::Ass),
-            "webvtt" | "vtt" => Some(Self::WebVtt),
-            "srt" | "subrip" => Some(Self::Srt),
-            _ => None,
-        }
-    }
-
-    /// The name of ffmpeg's encoder for it.
-    const fn encoder(self) -> &'static str {
-        match self {
-            Self::Ass => "ass",
-            Self::WebVtt => "webvtt",
-            Self::Srt => "subrip",
-            Self::Ttml => "imsc_image",
-        }
-    }
-
-    /// The name of ffmpeg's muxer for it.
-    const fn muxer(self) -> &'static str {
-        match self {
-            Self::Ass => "ass",
-            Self::WebVtt => "webvtt",
-            Self::Srt => "srt",
-            Self::Ttml => "imsc_image",
-        }
-    }
-
-    #[must_use]
-    pub const fn extension(self) -> &'static str {
-        match self {
-            Self::Ass => "ass",
-            Self::WebVtt => "vtt",
-            Self::Srt => "srt",
-            Self::Ttml => "ttml",
-        }
-    }
-
-    /// As players and DASH manifests name it.
-    #[must_use]
-    pub const fn mime_type(self) -> &'static str {
-        match self {
-            Self::Ass => "text/x-ssa",
-            Self::WebVtt => "text/vtt",
-            Self::Srt => "application/x-subrip",
-            Self::Ttml => "application/ttml+xml",
-        }
-    }
-
-    const fn max_bytes(self) -> u64 {
-        match self {
-            Self::Ttml => MAX_TTML_BYTES,
-            Self::Ass | Self::WebVtt | Self::Srt => MAX_TEXT_BYTES,
-        }
-    }
+/// A file subtitles are extracted from: a media file, or a sidecar to convert.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleSource {
+    /// Already checked to lie within a library.
+    pub path: PathBuf,
+    /// Its content's hash, as the scan stored it.
+    pub content_hash: Option<String>,
 }
 
 /// One track to extract and the file it goes to.
@@ -169,106 +80,18 @@ struct Output {
     copy: Option<PathBuf>,
 }
 
-/// A teletext stream copied as it is from the source, which its pages are then decoded from.
-#[derive(Debug, Clone)]
-struct Copied {
-    index: i32,
-    /// Where the pass writes it, to be moved to its place once whole.
-    path: PathBuf,
-}
-
-/// The options every pass starts with.
-fn common_arguments() -> Vec<String> {
-    [
-        "-nostdin",
-        "-loglevel",
-        "error",
-        "-analyzeduration",
-        "20000000",
-        "-probesize",
-        "20000000",
-    ]
-    .iter()
-    .map(ToString::to_string)
-    .collect()
-}
-
-/// How `output` is written once its track is mapped: copied when the track already is the
-/// format asked, converted otherwise.
-fn output_arguments(arguments: &mut Vec<String>, output: &Output) {
-    let codec = if SubtitleFormat::of_codec(&output.track.codec) == Some(output.format) {
-        "copy"
-    } else {
-        output.format.encoder()
-    };
-    arguments.extend([
-        "-codec:0".to_owned(),
-        codec.to_owned(),
-        "-f".to_owned(),
-        output.format.muxer().to_owned(),
-    ]);
-    if output.format == SubtitleFormat::Ttml {
-        // One file, as every other format is kept and served, rather than one per picture.
-        arguments.extend(["-embed_images".to_owned(), "1".to_owned()]);
+impl Output {
+    fn target(&self) -> SubtitleTarget {
+        SubtitleTarget {
+            track: SubtitleTrack {
+                index: self.track.index,
+                codec: self.track.codec.clone(),
+                teletext_page: self.track.teletext_page,
+            },
+            format: self.format,
+            path: self.path.clone(),
+        }
     }
-    arguments.push(format!("file:{}", output.path.display()));
-}
-
-/// The command reading `source` once: every one of `outputs` into its own file, and each of
-/// `copied` as it is. Every file is named `file:…`, so that no name is read as an option or a
-/// protocol.
-fn extraction_arguments(source: &Path, outputs: &[Output], copied: &[Copied]) -> Vec<String> {
-    let mut arguments = common_arguments();
-    arguments.extend(["-i".to_owned(), format!("file:{}", source.display())]);
-    for output in outputs {
-        arguments.extend(["-map".to_owned(), format!("0:{}", output.track.index)]);
-        output_arguments(&mut arguments, output);
-    }
-    for copy in copied {
-        // NUT keeps the timestamps as the source's reader shifted them, which the pages'
-        // pass then reads as they are (`-copyts`): its cues fall where a direct decode's do.
-        arguments.extend([
-            "-map".to_owned(),
-            format!("0:{}", copy.index),
-            "-codec:0".to_owned(),
-            "copy".to_owned(),
-            "-f".to_owned(),
-            "nut".to_owned(),
-            format!("file:{}", copy.path.display()),
-        ]);
-    }
-    arguments
-}
-
-/// The command decoding each teletext output from its stream's copy: an input per output,
-/// since libzvbi's options (text rather than the pictures of the page, the page the subtitles
-/// are on) belong to a decoder, and a decoder to an input's stream. A page shows until it
-/// changes, so its subtitles come with no end: each is ended where the next begins, the page
-/// cleared included.
-fn teletext_arguments(outputs: &[(&Output, &Path)]) -> Vec<String> {
-    let mut arguments = common_arguments();
-    arguments.push("-copyts".to_owned());
-    for (output, copy) in outputs {
-        // A track scanned before its pages were known: every subtitle page.
-        let page = output
-            .track
-            .teletext_page
-            .map_or_else(|| "subtitle".to_owned(), |page| page.to_string());
-        arguments.extend([
-            "-txt_format:0".to_owned(),
-            "text".to_owned(),
-            "-txt_page:0".to_owned(),
-            page,
-            "-fix_sub_duration:0".to_owned(),
-            "-i".to_owned(),
-            format!("file:{}", copy.display()),
-        ]);
-    }
-    for (input, (output, _)) in outputs.iter().enumerate() {
-        arguments.extend(["-map".to_owned(), format!("{input}:0")]);
-        output_arguments(&mut arguments, output);
-    }
-    arguments
 }
 
 /// Where an extraction stands.
@@ -306,6 +129,24 @@ impl Extraction {
         Self { result, pass: None }
     }
 
+    /// Where the subtitle is once extracted.
+    ///
+    /// # Errors
+    ///
+    /// [`TranscodeError::SubtitleExtraction`] when the extraction failed or was stopped.
+    pub(crate) async fn path(&self) -> Result<PathBuf, TranscodeError> {
+        let mut result = self.result.clone();
+        let outcome = result
+            .wait_for(|extracted| !matches!(extracted, Extracted::Pending))
+            .await
+            .map_err(|_| TranscodeError::SubtitleExtraction)?
+            .clone();
+        match outcome {
+            Extracted::Done(path) => Ok(path),
+            Extracted::Pending | Extracted::Failed => Err(TranscodeError::SubtitleExtraction),
+        }
+    }
+
     /// The subtitle, read from disk once extracted.
     ///
     /// # Errors
@@ -313,15 +154,7 @@ impl Extraction {
     /// [`TranscodeError::SubtitleExtraction`] when the extraction failed or was stopped, or its
     /// file has since been pruned.
     pub(crate) async fn bytes(&self) -> Result<Vec<u8>, TranscodeError> {
-        let mut result = self.result.clone();
-        let outcome = result
-            .wait_for(|extracted| !matches!(extracted, Extracted::Pending))
-            .await
-            .map_err(|_| TranscodeError::SubtitleExtraction)?
-            .clone();
-        let Extracted::Done(path) = outcome else {
-            return Err(TranscodeError::SubtitleExtraction);
-        };
+        let path = self.path().await?;
         let bytes = tokio::fs::read(&path)
             .await
             .map_err(|_| TranscodeError::SubtitleExtraction)?;
@@ -343,58 +176,70 @@ fn touch(path: &Path) -> std::io::Result<()> {
         .set_modified(SystemTime::now())
 }
 
-/// The directory a file's subtitles are kept in, named after a digest of the file's path.
-fn file_directory(root: &Path, source: &Path) -> PathBuf {
-    let digest = Sha256::digest(source.as_os_str().as_encoded_bytes());
-    let hex = digest[..16]
+fn hex(bytes: &[u8]) -> String {
+    bytes
         .iter()
-        .fold(String::with_capacity(32), |mut hex, byte| {
+        .fold(String::with_capacity(bytes.len() * 2), |mut hex, byte| {
             let _ = write!(hex, "{byte:02x}");
             hex
-        });
-    root.join(format!("{SUBTITLE_DIRECTORY}{hex}"))
+        })
 }
 
-/// The file as it stood, size and modification time: a file changed is a new name, and the
-/// old one ages out.
-fn file_stamp(size: u64, modified: Option<SystemTime>) -> String {
+/// The content hash a file's directory is named after, when it has one usable as a name: only
+/// hexadecimal digits, so that what storage holds cannot name another directory.
+fn usable_hash(source: &SubtitleSource) -> Option<&str> {
+    source.content_hash.as_deref().filter(|hash| {
+        !hash.is_empty() && hash.len() <= 128 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+/// A file's directory name: its content's hash, else a digest of its path.
+fn directory_name(source: &SubtitleSource) -> String {
+    usable_hash(source).map_or_else(
+        || {
+            let digest = Sha256::digest(source.path.as_os_str().as_encoded_bytes());
+            format!("path-{}", hex(&digest[..16]))
+        },
+        str::to_ascii_lowercase,
+    )
+}
+
+/// The file as it stood, size and modification time, for a file named by its path: a file
+/// changed is a new name, and the old one ages out. Nothing for a file named by its content.
+fn file_stamp(source: &SubtitleSource, size: u64, modified: Option<SystemTime>) -> String {
+    if usable_hash(source).is_some() {
+        return String::new();
+    }
     let modified = modified
         .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map_or(0, |since| since.as_nanos());
-    format!("{size}-{modified}")
+    format!("-{size}-{modified}")
 }
 
 /// Where a track's subtitle is kept: in its file's directory, under a name that tells the
-/// track (and the teletext page decoded), the format, and the file as it stood.
+/// track (and the teletext page decoded) and the format.
 fn cache_path(
     root: &Path,
-    source: &Path,
-    size: u64,
-    modified: Option<SystemTime>,
+    source: &SubtitleSource,
+    stamp: &str,
     track: &Track,
     format: SubtitleFormat,
 ) -> PathBuf {
     let page = track
         .teletext_page
-        .map_or_else(String::new, |page| format!("p{page}-"));
-    file_directory(root, source).join(format!(
-        "{}-{page}{}.{}",
+        .map_or_else(String::new, |page| format!("-p{page}"));
+    root.join(directory_name(source)).join(format!(
+        "{}{page}{stamp}.{}",
         track.index,
-        file_stamp(size, modified),
         format.extension()
     ))
 }
 
 /// Where a teletext stream is kept as it is, beside its subtitles: every page in every format
 /// is decoded from it without reading the file again, a page or a format asked later included.
-fn copy_path(
-    root: &Path,
-    source: &Path,
-    size: u64,
-    modified: Option<SystemTime>,
-    index: i32,
-) -> PathBuf {
-    file_directory(root, source).join(format!("{index}-raw-{}.nut", file_stamp(size, modified)))
+fn copy_path(root: &Path, source: &SubtitleSource, stamp: &str, index: i32) -> PathBuf {
+    root.join(directory_name(source))
+        .join(format!("{index}-raw{stamp}.nut"))
 }
 
 /// Subtitles extracted, kept on disk across streams, users and restarts: a player changes track
@@ -419,21 +264,27 @@ impl Subtitles {
         }
     }
 
+    /// The directory `source`'s subtitles are kept in, its translations included.
+    pub(crate) fn directory(&self, source: &SubtitleSource) -> PathBuf {
+        self.root.join(directory_name(source))
+    }
+
     /// The extraction of each of `wanted`, in its order: those on disk read from it, those
     /// being extracted shared, the others started together in one pass over `source`.
     pub(crate) async fn prepare(
         &self,
-        config: &crate::Config,
-        source: &Path,
+        tools: &Tools,
+        source: &SubtitleSource,
         wanted: &[(Track, SubtitleFormat)],
     ) -> Vec<Arc<Extraction>> {
-        let (size, modified) = match tokio::fs::metadata(source).await {
+        let (size, modified) = match tokio::fs::metadata(&source.path).await {
             Ok(metadata) => (metadata.len(), metadata.modified().ok()),
             Err(_) => (0, None),
         };
+        let stamp = file_stamp(source, size, modified);
         let mut located = Vec::with_capacity(wanted.len());
         for (track, format) in wanted {
-            let path = cache_path(&self.root, source, size, modified, track, *format);
+            let path = cache_path(&self.root, source, &stamp, track, *format);
             let kept = tokio::fs::metadata(&path).await.is_ok();
             located.push((track, *format, path, kept));
         }
@@ -451,7 +302,7 @@ impl Subtitles {
                     format: *format,
                     path: path.clone(),
                     copy: is_teletext(&track.codec)
-                        .then(|| copy_path(&self.root, source, size, modified, track.index)),
+                        .then(|| copy_path(&self.root, source, &stamp, track.index)),
                 });
             }
         }
@@ -462,9 +313,9 @@ impl Subtitles {
                 .unzip();
             let paths: Vec<PathBuf> = outputs.iter().map(|output| output.path.clone()).collect();
             let task = tokio::spawn(run_pass(
-                config.clone(),
+                tools.clone(),
                 Arc::clone(&self.slots),
-                source.to_path_buf(),
+                source.path.clone(),
                 outputs,
                 senders,
             ));
@@ -504,15 +355,10 @@ impl Subtitles {
     }
 }
 
-/// Whether a directory below the transcoder's root holds a file's subtitles.
-pub(crate) fn is_subtitle_directory(name: &str) -> bool {
-    name.starts_with(SUBTITLE_DIRECTORY)
-}
-
 /// Across the files' directories: removes what passes left behind and the directories they
-/// emptied, then the least recently read subtitles until the rest weigh three quarters of
-/// `budget`, once past it. Nothing younger than `abandoned_after` but a subtitle is touched: a
-/// pass may still be writing it.
+/// emptied, then the least recently read extractions until the rest weigh three quarters of
+/// `budget`, once past it. Translations are never removed, nor counted. Nothing younger than
+/// `abandoned_after` but a subtitle is touched: a pass may still be writing it.
 fn prune(root: &Path, budget: u64, abandoned_after: Duration) {
     let Ok(directories) = std::fs::read_dir(root) else {
         return;
@@ -520,7 +366,7 @@ fn prune(root: &Path, budget: u64, abandoned_after: Duration) {
     let old = |modified: SystemTime| modified.elapsed().is_ok_and(|age| age >= abandoned_after);
     let mut kept = Vec::new();
     for directory in directories.flatten() {
-        if !is_subtitle_directory(&directory.file_name().to_string_lossy()) {
+        if !directory.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
         let Ok(entries) = std::fs::read_dir(directory.path()) else {
@@ -532,12 +378,14 @@ fn prune(root: &Path, budget: u64, abandoned_after: Duration) {
                 continue;
             };
             let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            let partial = entry.file_name().to_string_lossy().starts_with(PARTIAL);
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let partial = name.starts_with(PARTIAL);
             if partial && old(modified) && std::fs::remove_file(entry.path()).is_ok() {
                 continue;
             }
             left += 1;
-            if !partial {
+            if !partial && !name.contains(TRANSLATION_MARK) {
                 kept.push((modified, metadata.len(), entry.path()));
             }
         }
@@ -567,7 +415,7 @@ fn prune(root: &Path, budget: u64, abandoned_after: Duration) {
 /// Extracts `outputs` in one pass, each first into a file of its own beside its place, then
 /// moves each to its place and tells who waits for it.
 async fn run_pass(
-    config: crate::Config,
+    tools: Tools,
     slots: Arc<Semaphore>,
     source: PathBuf,
     outputs: Vec<Output>,
@@ -586,7 +434,7 @@ async fn run_pass(
         })
         .collect();
     let extracted = match slots.acquire_owned().await {
-        Ok(_slot) => extract(&config, &source, &written).await,
+        Ok(_slot) => extract(&tools, &source, &written).await,
         Err(_) => Err(TranscodeError::SubtitleExtraction),
     };
     if let Err(error) = &extracted {
@@ -603,29 +451,18 @@ async fn run_pass(
     }
 }
 
-/// Moves what a pass wrote to `path`, cleaned, unless it is missing or weighs more than a
-/// subtitle of its format does. A rename, so that nobody reads half a file.
+/// Moves what a pass wrote to `path`, unless it is missing or weighs more than a subtitle of
+/// its format does. A rename, so that nobody reads half a file.
 async fn keep(output: &Output, path: &Path) -> bool {
     let Ok(metadata) = tokio::fs::metadata(&output.path).await else {
         return false;
     };
-    if metadata.len() > output.format.max_bytes() {
-        return false;
-    }
-    if output.format == SubtitleFormat::WebVtt {
-        let Ok(bytes) = tokio::fs::read(&output.path).await else {
-            return false;
-        };
-        let cleaned = without_timestamp_map(bytes);
-        if tokio::fs::write(&output.path, cleaned).await.is_err() {
-            return false;
-        }
-    }
-    tokio::fs::rename(&output.path, path).await.is_ok()
+    metadata.len() <= max_bytes(output.format)
+        && tokio::fs::rename(&output.path, path).await.is_ok()
 }
 
-/// Runs the transcoder over the file once. A teletext track's stream is copied as it is in
-/// that pass and kept, and its pages are decoded from the copy after it, all at once: a
+/// Runs the engine over the file once. A teletext track's stream is copied as it is in that
+/// pass and kept, and its pages are decoded from the copy after it, all at once: a
 /// broadcast's stream is interleaved with its video, so reading the file is what takes time,
 /// and a stream carrying several pages, asked in several formats, is read once for all of
 /// them. With its copy kept, the file is not read again.
@@ -633,13 +470,8 @@ async fn keep(output: &Output, path: &Path) -> bool {
 /// # Errors
 ///
 /// [`TranscodeError::Io`] when a directory cannot be made or a copy moved to its place,
-/// [`TranscodeError::Spawn`] when the process cannot start,
-/// [`TranscodeError::SubtitleExtraction`] when it fails.
-async fn extract(
-    config: &crate::Config,
-    source: &Path,
-    outputs: &[Output],
-) -> Result<(), TranscodeError> {
+/// [`TranscodeError::SubtitleExtraction`] when the engine fails.
+async fn extract(tools: &Tools, source: &Path, outputs: &[Output]) -> Result<(), TranscodeError> {
     for output in outputs {
         if let Some(directory) = output.path.parent() {
             tokio::fs::create_dir_all(directory)
@@ -650,7 +482,7 @@ async fn extract(
     let (teletext, direct): (Vec<&Output>, Vec<&Output>) =
         outputs.iter().partition(|output| output.copy.is_some());
     // The copies missing, each written under a partial name until it is whole.
-    let mut copied: Vec<(Copied, &Path)> = Vec::new();
+    let mut copied: Vec<(StreamCopy, &Path)> = Vec::new();
     for output in &teletext {
         let Some(kept) = output.copy.as_deref() else {
             continue;
@@ -667,18 +499,17 @@ async fn extract(
             continue;
         }
         let pass = uuid::Uuid::new_v4().simple();
-        let copy = Copied {
+        let copy = StreamCopy {
             index: output.track.index,
             path: kept.with_file_name(format!("{PARTIAL}{pass}.nut")),
         };
         copied.push((copy, kept));
     }
-    let direct: Vec<Output> = direct.into_iter().cloned().collect();
-    let mut ran = Ok(());
-    if !direct.is_empty() || !copied.is_empty() {
-        let written: Vec<Copied> = copied.iter().map(|(copy, _)| copy.clone()).collect();
-        ran = run_transcoder(config, extraction_arguments(source, &direct, &written)).await;
-    }
+    let targets: Vec<SubtitleTarget> = direct.iter().map(|output| output.target()).collect();
+    let streams: Vec<StreamCopy> = copied.iter().map(|(copy, _)| copy.clone()).collect();
+    let mut ran = klapz_scanner::extract_subtitles(tools, source, &targets, &streams)
+        .await
+        .map_err(|error| extraction_failure(&error));
     for (copy, kept) in &copied {
         if ran.is_ok() {
             ran = tokio::fs::rename(&copy.path, kept)
@@ -688,67 +519,20 @@ async fn extract(
         let _ = tokio::fs::remove_file(&copy.path).await;
     }
     if ran.is_ok() && !teletext.is_empty() {
-        let decoded: Vec<(&Output, &Path)> = teletext
+        let pages: Vec<(SubtitleTarget, PathBuf)> = teletext
             .iter()
-            .filter_map(|output| Some((*output, output.copy.as_deref()?)))
+            .filter_map(|output| Some((output.target(), output.copy.clone()?)))
             .collect();
-        ran = run_transcoder(config, teletext_arguments(&decoded)).await;
+        ran = klapz_scanner::decode_teletext(tools, &pages)
+            .await
+            .map_err(|error| extraction_failure(&error));
     }
     ran
 }
 
-/// Runs the transcoder with `arguments` to its end.
-async fn run_transcoder(
-    config: &crate::Config,
-    arguments: Vec<String>,
-) -> Result<(), TranscodeError> {
-    let mut command = Command::new(&config.binary);
-    command
-        .args(arguments)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        // A pass stopped stops the read of the file with it.
-        .kill_on_drop(true);
-    if let Some(codecs) = &config.external_libs {
-        command.env(
-            "FFMPEG_EXTERNAL_LIBS",
-            crate::session::external_libs_value(codecs),
-        );
-    }
-    let status = command
-        .spawn()
-        .map_err(TranscodeError::Spawn)?
-        .wait()
-        .await
-        .map_err(TranscodeError::Io)?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(TranscodeError::SubtitleExtraction)
-    }
-}
-
-/// The file without the `X-TIMESTAMP-MAP` header Plex's build writes, which ties cues to the
-/// clock of HLS's MPEG-TS segments: a player honoring it beside a whole file shifts every cue by
-/// the 10 seconds it states.
-fn without_timestamp_map(bytes: Vec<u8>) -> Vec<u8> {
-    const HEADER: &[u8] = b"\nX-TIMESTAMP-MAP=";
-    let Some(start) = bytes
-        .windows(HEADER.len())
-        .position(|window| window == HEADER)
-    else {
-        return bytes;
-    };
-    // Only within the header block, which the first blank line ends.
-    if bytes[..start].windows(2).any(|pair| pair == b"\n\n") {
-        return bytes;
-    }
-    let end = bytes[start + 1..]
-        .iter()
-        .position(|&byte| byte == b'\n')
-        .map_or(bytes.len(), |at| start + 1 + at);
-    [&bytes[..start], &bytes[end..]].concat()
+fn extraction_failure(error: &klapz_scanner::ScanError) -> TranscodeError {
+    tracing::warn!(%error, "the subtitle engine failed");
+    TranscodeError::SubtitleExtraction
 }
 
 #[cfg(test)]
@@ -763,22 +547,29 @@ mod tests {
             index: 3,
             codec: codec.to_owned(),
             language: Some("fr".to_owned()),
+            file: None,
         }
     }
 
-    fn output(track: Track, format: SubtitleFormat, path: &str) -> Output {
-        Output {
-            track,
-            format,
+    fn failing() -> Tools {
+        Tools {
+            ffmpeg: PathBuf::from("no-such-transcoder-anywhere"),
+            ffprobe: None,
+            codecs: None,
+        }
+    }
+
+    fn named(path: &str) -> SubtitleSource {
+        SubtitleSource {
             path: PathBuf::from(path),
-            copy: None,
+            content_hash: None,
         }
     }
 
-    fn failing() -> crate::Config {
-        crate::Config {
-            binary: PathBuf::from("no-such-transcoder-anywhere"),
-            ..crate::Config::default()
+    fn hashed(path: &str, hash: &str) -> SubtitleSource {
+        SubtitleSource {
+            path: PathBuf::from(path),
+            content_hash: Some(hash.to_owned()),
         }
     }
 
@@ -799,89 +590,54 @@ mod tests {
     }
 
     #[test]
-    fn pictures_convert_into_ttml_alone_and_text_into_the_text_formats() {
-        assert!(SubtitleFormat::Ttml.holds("hdmv_pgs_subtitle"));
-        assert!(SubtitleFormat::Ttml.holds("dvd_subtitle"));
-        assert!(!SubtitleFormat::Ttml.holds("subrip"));
-        assert!(!SubtitleFormat::WebVtt.holds("pgs"));
-        assert!(SubtitleFormat::Ass.holds("mov_text"));
-        // Teletext's subtitles decode into text, never into pictures.
-        assert!(SubtitleFormat::WebVtt.holds("dvb_teletext"));
-        assert!(SubtitleFormat::Srt.holds("dvb_teletext"));
-        assert!(!SubtitleFormat::Ttml.holds("dvb_teletext"));
-        assert!(!is_text("dvb_teletext"));
-    }
-
-    #[test]
-    fn copies_a_teletext_stream_once_and_decodes_each_page_from_the_copy() {
-        let mut french = track("dvb_teletext");
-        french.index = 5;
-        french.teletext_page = Some(889);
-        let mut german = french.clone();
-        german.teletext_page = Some(150);
-        let copy = Copied {
-            index: 5,
-            path: PathBuf::from("c.nut"),
-        };
-        let read = extraction_arguments(
-            Path::new("f.ts"),
-            &[output(track("subrip"), SubtitleFormat::WebVtt, "b")],
-            std::slice::from_ref(&copy),
-        )
-        .join(" ");
-        assert!(
-            read.ends_with(concat!(
-                "-i file:f.ts -map 0:3 -codec:0 webvtt -f webvtt file:b ",
-                "-map 0:5 -codec:0 copy -f nut file:c.nut"
-            )),
-            "{read}"
-        );
-        assert!(!read.contains("-txt_"), "{read}");
-
-        let (a, b) = (
-            output(french, SubtitleFormat::Srt, "a"),
-            output(german, SubtitleFormat::WebVtt, "g"),
-        );
-        let decoded =
-            teletext_arguments(&[(&a, copy.path.as_path()), (&b, copy.path.as_path())]).join(" ");
-        // Decoder options before the input they apply to: an input per page.
-        assert!(
-            decoded.ends_with(concat!(
-                "-copyts ",
-                "-txt_format:0 text -txt_page:0 889 -fix_sub_duration:0 -i file:c.nut ",
-                "-txt_format:0 text -txt_page:0 150 -fix_sub_duration:0 -i file:c.nut ",
-                "-map 0:0 -codec:0 subrip -f srt file:a -map 1:0 -codec:0 webvtt -f webvtt file:g"
-            )),
-            "{decoded}"
-        );
-        // A track scanned before its pages were known: every subtitle page.
-        let mut any = a.clone();
-        any.track.teletext_page = None;
-        let decoded = teletext_arguments(&[(&any, copy.path.as_path())]).join(" ");
-        assert!(
-            decoded.contains("-txt_page:0 subtitle -fix_sub_duration:0 -i"),
-            "{decoded}"
-        );
-    }
-
-    #[test]
     fn a_teletext_page_has_a_subtitle_of_its_own() {
         let mut teletext = track("dvb_teletext");
-        let place = |track: &Track| {
-            cache_path(
-                Path::new("/t"),
-                Path::new("/m/a.ts"),
-                10,
-                None,
-                track,
-                SubtitleFormat::Srt,
-            )
-        };
-        let any = place(&teletext);
+        let source = hashed("/m/a.ts", "ab12");
+        let any = cache_path(Path::new("/t"), &source, "", &teletext, SubtitleFormat::Srt);
         teletext.teletext_page = Some(888);
-        let page = place(&teletext);
-        assert_eq!(page.file_name().unwrap(), "3-p888-10-0.srt");
+        let page = cache_path(Path::new("/t"), &source, "", &teletext, SubtitleFormat::Srt);
+        assert_eq!(page.file_name().unwrap(), "3-p888.srt");
         assert_ne!(page, any);
+    }
+
+    #[test]
+    fn a_file_is_kept_under_its_contents_hash_and_otherwise_under_its_path() {
+        let root = Path::new("/t");
+        let film = hashed("/m/a.mkv", "C0FFEE");
+        let place = |source: &SubtitleSource, stamp: &str, index: i32, format| {
+            let mut track = track("subrip");
+            track.index = index;
+            cache_path(root, source, stamp, &track, format)
+        };
+        let base = place(&film, "", 3, SubtitleFormat::WebVtt);
+        assert_eq!(base, root.join("c0ffee").join("3.vtt"));
+        // Renamed, the same content finds what was extracted.
+        assert_eq!(
+            place(&hashed("/n/b.mkv", "c0ffee"), "", 3, SubtitleFormat::WebVtt),
+            base
+        );
+        assert_eq!(file_stamp(&film, 10, None), "");
+        // Without a hash, or with one that is not a name, the path and the file as it stood.
+        for source in [named("/m/a.mkv"), hashed("/m/a.mkv", "../../etc")] {
+            let stamp = file_stamp(&source, 10, None);
+            assert_eq!(stamp, "-10-0");
+            let path = place(&source, &stamp, 3, SubtitleFormat::WebVtt);
+            let directory = path
+                .parent()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_string_lossy();
+            assert!(directory.starts_with("path-"), "{directory}");
+            assert_eq!(path.file_name().unwrap(), "3-10-0.vtt");
+        }
+        assert_ne!(
+            directory_name(&named("/m/a.mkv")),
+            directory_name(&named("/m/b.mkv"))
+        );
+        // A teletext stream kept as it is, beside the subtitles decoded from it.
+        let copy = copy_path(root, &film, "", 0);
+        assert_eq!(copy, root.join("c0ffee").join("0-raw.nut"));
     }
 
     #[tokio::test]
@@ -889,7 +645,7 @@ mod tests {
         let subtitles = Subtitles::new(1, scratch());
         let wanted = [(track("subrip"), SubtitleFormat::WebVtt)];
         let prepared = subtitles
-            .prepare(&failing(), Path::new("film.mkv"), &wanted)
+            .prepare(&failing(), &named("film.mkv"), &wanted)
             .await;
         assert_eq!(prepared.len(), 1);
         let extraction = &prepared[0];
@@ -912,15 +668,14 @@ mod tests {
             // Asked twice, extracted once.
             (track("subrip"), SubtitleFormat::WebVtt),
         ];
-        let source = Path::new("film.mkv");
-        let config = crate::Config::default();
-        let first = subtitles.prepare(&config, source, &wanted).await;
+        let source = named("film.mkv");
+        let first = subtitles.prepare(&failing(), &source, &wanted).await;
         assert_eq!(first.len(), 3);
         assert!(Arc::ptr_eq(&first[0], &first[2]));
         assert!(first[0].pass.is_some());
         // Another user's stream of the same file, on the other track, waits for the same pass.
         let again = subtitles
-            .prepare(&config, source, &[(other, SubtitleFormat::Ass)])
+            .prepare(&failing(), &source, &[(other, SubtitleFormat::Ass)])
             .await;
         assert!(Arc::ptr_eq(&again[0], &first[1]));
     }
@@ -929,74 +684,38 @@ mod tests {
     async fn a_subtitle_on_disk_is_read_from_it_without_a_pass() {
         let root = scratch();
         let subtitles = Subtitles::new(0, root.clone());
-        let source = Path::new("film.mkv");
-        let path = cache_path(
-            &root,
-            source,
-            0,
-            None,
-            &track("subrip"),
-            SubtitleFormat::Srt,
-        );
+        let source = hashed("film.mkv", "abc");
+        let path = cache_path(&root, &source, "", &track("subrip"), SubtitleFormat::Srt);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"1\n00:00:01,000 --> 00:00:02,000\nX\n").unwrap();
         let prepared = subtitles
             .prepare(
                 &failing(),
-                source,
+                &source,
                 &[(track("subrip"), SubtitleFormat::Srt)],
             )
             .await;
         assert!(prepared[0].pass.is_none());
         assert!(prepared[0].bytes().await.unwrap().ends_with(b"X\n"));
-    }
-
-    #[test]
-    fn a_file_keeps_its_subtitles_in_a_directory_of_its_own() {
-        let place = |file: &str, size: u64, index: i32, format: SubtitleFormat| {
-            let mut track = track("subrip");
-            track.index = index;
-            cache_path(Path::new("/t"), Path::new(file), size, None, &track, format)
-        };
-        let base = place("/m/a.mkv", 10, 3, SubtitleFormat::WebVtt);
-        let directory = base.parent().unwrap();
-        assert!(is_subtitle_directory(
-            &directory.file_name().unwrap().to_string_lossy()
-        ));
-        assert_eq!(base.file_name().unwrap(), "3-10-0.vtt");
-        assert_eq!(base, place("/m/a.mkv", 10, 3, SubtitleFormat::WebVtt));
-        // The same file's other tracks and versions beside it; another file elsewhere.
-        assert_eq!(
-            place("/m/a.mkv", 11, 4, SubtitleFormat::Srt).parent(),
-            Some(directory)
-        );
-        assert_ne!(place("/m/a.mkv", 11, 3, SubtitleFormat::WebVtt), base);
-        assert_ne!(
-            place("/m/b.mkv", 10, 3, SubtitleFormat::WebVtt).parent(),
-            Some(directory)
-        );
-        // A teletext stream kept as it is, beside the subtitles decoded from it.
-        let copy = copy_path(Path::new("/t"), Path::new("/m/a.mkv"), 10, None, 0);
-        assert_eq!(copy.parent(), Some(directory));
-        assert_eq!(copy.file_name().unwrap(), "0-raw-10-0.nut");
+        assert_eq!(subtitles.directory(&source), path.parent().unwrap());
     }
 
     #[test]
     fn pruning_removes_abandoned_passes_and_the_least_recently_read_past_the_budget() {
         let root = scratch();
-        let film = root.join(format!("{SUBTITLE_DIRECTORY}aa"));
+        let film = root.join("aa");
         std::fs::create_dir(&film).unwrap();
-        for (name, age) in [("3-1-1.vtt", 300), ("4-1-1.vtt", 200), ("5-1-1.vtt", 100)] {
+        for (name, age) in [("3.vtt", 300), ("4.vtt", 200), ("5.vtt", 100)] {
             std::fs::write(film.join(name), [0u8; 100]).unwrap();
             set_age(&film.join(name), age);
         }
+        // The oldest of all, and heavier than the budget: a translation stays.
+        let translation = film.join("3_ai_fr.srt");
+        std::fs::write(&translation, [0u8; 1000]).unwrap();
+        set_age(&translation, 400);
         let gone = film.join(format!("{PARTIAL}x-0.vtt"));
         std::fs::write(&gone, b"half").unwrap();
         set_age(&gone, 100);
-        // A session's directory is none of pruning's business.
-        let session = root.join("transcode-abc");
-        std::fs::create_dir(&session).unwrap();
-        std::fs::write(session.join("chunk"), [0u8; 1000]).unwrap();
 
         // 300 bytes for a budget of 250: down to 187, the oldest two go.
         prune(&root, 250, Duration::from_secs(50));
@@ -1006,91 +725,12 @@ mod tests {
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .collect();
         left.sort();
-        assert_eq!(left, ["5-1-1.vtt"]);
-        assert!(session.join("chunk").exists());
+        assert_eq!(left, ["3_ai_fr.srt", "5.vtt"]);
 
         // Within the budget, a pass still writing is left alone.
         let running = film.join(format!("{PARTIAL}y-0.vtt"));
         std::fs::write(&running, b"half").unwrap();
         prune(&root, 250, Duration::from_secs(50));
         assert!(running.exists());
-    }
-
-    #[test]
-    fn drops_the_hls_timestamp_map_from_a_whole_webvtt_file() {
-        // As Plex's build writes I Am Groot's French track.
-        let written =
-            b"WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00.000,MPEGTS:900000\n\n\n00:37.416 --> 00:38.625\nX\n";
-        assert_eq!(
-            without_timestamp_map(written.to_vec()),
-            b"WEBVTT\n\n\n00:37.416 --> 00:38.625\nX\n"
-        );
-        // A cue's text is no header.
-        let cue = b"WEBVTT\n\n00:01.000 --> 00:02.000\nX-TIMESTAMP-MAP=\n";
-        assert_eq!(without_timestamp_map(cue.to_vec()), cue);
-    }
-
-    #[test]
-    fn copies_a_track_already_in_the_format_asked() {
-        let joined = extraction_arguments(
-            Path::new("/m/film.mkv"),
-            &[output(track("subrip"), SubtitleFormat::Srt, "/t/3.srt")],
-            &[],
-        )
-        .join(" ");
-        assert!(
-            joined.ends_with("-i file:/m/film.mkv -map 0:3 -codec:0 copy -f srt file:/t/3.srt"),
-            "{joined}"
-        );
-        let ass = extraction_arguments(
-            Path::new("f"),
-            &[output(track("ass"), SubtitleFormat::Ass, "a")],
-            &[],
-        )
-        .join(" ");
-        assert!(ass.contains("-codec:0 copy -f ass file:a"), "{ass}");
-    }
-
-    #[test]
-    fn converts_tracks_into_other_formats_in_one_pass() {
-        let mut ssa = track("ssa");
-        ssa.index = 4;
-        let joined = extraction_arguments(
-            Path::new("f"),
-            &[
-                output(track("subrip"), SubtitleFormat::WebVtt, "a"),
-                // SSA is not ASS to the muxer: it is converted.
-                output(ssa, SubtitleFormat::Ass, "b"),
-            ],
-            &[],
-        )
-        .join(" ");
-        assert!(
-            joined.ends_with(
-                "-i file:f -map 0:3 -codec:0 webvtt -f webvtt file:a -map 0:4 -codec:0 ass -f ass file:b"
-            ),
-            "{joined}"
-        );
-        let pgs = extraction_arguments(
-            Path::new("f"),
-            &[output(
-                track("hdmv_pgs_subtitle"),
-                SubtitleFormat::Ttml,
-                "d",
-            )],
-            &[],
-        )
-        .join(" ");
-        assert!(
-            pgs.ends_with("-map 0:3 -codec:0 imsc_image -f imsc_image -embed_images 1 file:d"),
-            "{pgs}"
-        );
-        let mov = extraction_arguments(
-            Path::new("f"),
-            &[output(track("mov_text"), SubtitleFormat::Srt, "c")],
-            &[],
-        )
-        .join(" ");
-        assert!(mov.contains("-codec:0 subrip -f srt file:c"), "{mov}");
     }
 }

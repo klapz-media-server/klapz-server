@@ -2731,6 +2731,7 @@ fn to_track(
     });
 
     MediaStream {
+        translation: None,
         id: StreamId::new(row.id),
         file_id: PartId::new(row.media_part_id),
         kind,

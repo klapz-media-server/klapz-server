@@ -100,6 +100,7 @@ mod tests {
             tools: Tools {
                 ffmpeg: "klapz-test-no-such-ffmpeg".into(),
                 ffprobe: None,
+                codecs: None,
             },
         };
         assert!(reader.check().await.is_err());
@@ -121,6 +122,7 @@ mod tests {
             tools: Tools {
                 ffmpeg: "klapz-test-no-such-ffmpeg".into(),
                 ffprobe: None,
+                codecs: None,
             },
         };
         let file = std::env::temp_dir().join(format!("klapz-analyzer-gone-{}", std::process::id()));

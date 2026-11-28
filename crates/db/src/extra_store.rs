@@ -138,6 +138,7 @@ fn to_file(row: extra_media::Model) -> MediaFile {
 fn to_track(row: extra_track::Model, file: PartId) -> MediaStream {
     let kind = crate::metadata_repository::parse_stream_kind(&row.kind);
     MediaStream {
+        translation: None,
         id: StreamId::new(row.id),
         file_id: file,
         kind,

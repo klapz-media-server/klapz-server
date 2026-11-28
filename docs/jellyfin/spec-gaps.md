@@ -279,8 +279,15 @@ and 15,490 differing for the reasons below, each named in the tool:
 - **ref-frames**: the reference's prober states one reference frame for every video, its codec
   context's default; ours is H.264's sequence header (2 to 16 here), none for other codecs.
 - **conversion**: a conversion's address is the binding's own, with its own parameters.
-- **delivery**: subtitles and attached files are not delivered to clients (`DeliveryMethod`,
-  `DeliveryUrl`): no address is published that would not answer.
+- **delivery**: every text subtitle `PlaybackInfo` lists is delivered apart
+  (`DeliveryMethod: External`), at `/Videos/{id}/{mediaSourceId}/Subtitles/{index}/0/Stream.{ext}`
+  in the first `External` format of the device profile this server writes (WebVTT, SubRip,
+  ASS), WebVTT without one; that route answers `307` to `/subtitles/{id}.{ext}?token=…`, the
+  request's token carried as `token`. Its
+  start position is ignored: the subtitle keeps the media's timeline. Picture subtitles and
+  attached files are not delivered: a player burns pictures in through a conversion
+  (`SubtitleMethod=Encode`). A language model's translation (`docs/spec-gaps.md`) is one more
+  subtitle, `Index` from 100,000, its `DisplayTitle` naming it `AI`.
 - **decoded**: what the reference's prober reads by decoding up to the first video frame
   (jellyfin-ffmpeg's `-only_first_vframe`, which ffmpeg-plex lacks): the rates of AAC in a
   transport stream (`Peur primale`, `S01E41`) and the video's that follows from them, the canvas

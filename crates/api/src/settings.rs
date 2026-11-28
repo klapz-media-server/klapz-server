@@ -12,7 +12,7 @@ use async_graphql::{Context, Enum, InputObject, Object, Result, SimpleObject};
 use klapz_core::now_epoch;
 use klapz_core::page::{Cursor, MAX_ITEMS};
 use klapz_core::settings::{
-    self, Rejected, Setting, SettingError, SettingKind, SettingUpdate, MAX_UPDATES,
+    self, Rejected, Setting, SettingError, SettingKind, SettingUpdate, SettingsCipher, MAX_UPDATES,
 };
 
 use crate::access::UserObject;
@@ -32,6 +32,14 @@ pub enum ServerSettingKind {
     /// An address clients can be sent to: `http` or `https`, a host, perhaps a port, nothing
     /// after; in lower case. Empty for none.
     Address,
+    /// ISO 639-1 codes of languages subtitles are translated into, among `choices`, separated
+    /// by commas: `fr,es`, each once, in the order `choices` lists them. Empty for none.
+    Languages,
+    /// Free text on one line, `maxLength` characters at most. Empty for none.
+    Text,
+    /// Text on one line that is written and never read back: encrypted at rest, its `value`
+    /// always empty, `isDefault` telling whether one is set. Empty or null to forget it.
+    Secret,
 }
 
 /// A setting of the server, with the value in force.
@@ -58,11 +66,15 @@ impl ServerSettingObject {
             SettingKind::Integer { .. } => ServerSettingKind::Integer,
             SettingKind::Boolean => ServerSettingKind::Boolean,
             SettingKind::Address => ServerSettingKind::Address,
+            SettingKind::Languages => ServerSettingKind::Languages,
+            SettingKind::Text { .. } => ServerSettingKind::Text,
+            SettingKind::Secret => ServerSettingKind::Secret,
         }
     }
 
     /// The value in force, in its canonical form: a choice as listed, a number in decimal,
-    /// `true` or `false`.
+    /// `true` or `false`, languages each once in the order of `choices`. Always empty for a
+    /// `SECRET`.
     async fn value(&self) -> String {
         self.0.value()
     }
@@ -73,15 +85,31 @@ impl ServerSettingObject {
     }
 
     /// Whether no owner chose a value, the default being in force. A value an owner chose is
-    /// kept even when it equals the default.
-    async fn is_default(&self) -> bool {
-        self.0.stored.is_none()
+    /// kept even when it equals the default. A `SECRET` the server can no longer decrypt, its
+    /// `KLAPZ_SETTINGS_KEY` changed since, counts as none.
+    async fn is_default(&self, context: &Context<'_>) -> Result<bool> {
+        Ok(self.0.is_default(cipher(context)?))
     }
 
-    /// The words a `CHOICE` takes, in the order the server lists them. Null for another kind.
+    /// The words a `CHOICE` takes, in the order the server lists them; the language codes a
+    /// `LANGUAGES` takes. Null for another kind.
     async fn choices(&self) -> Option<Vec<&str>> {
         match self.0.definition.kind {
             SettingKind::Choice(choices) => Some(choices.to_vec()),
+            SettingKind::Languages => Some(
+                klapz_core::translation::LANGUAGES
+                    .iter()
+                    .map(|language| language.code)
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// The most characters a `TEXT` takes. Null for another kind.
+    async fn max_length(&self) -> Option<i32> {
+        match self.0.definition.kind {
+            SettingKind::Text { max_length } => Some(i32::try_from(max_length).unwrap_or(i32::MAX)),
             _ => None,
         }
     }
@@ -122,6 +150,10 @@ impl ServerSettingObject {
 
 fn repository<'c>(context: &Context<'c>) -> Result<&'c dyn settings::SettingsRepository> {
     Ok(context.data::<ApiContext>()?.settings.as_ref())
+}
+
+fn cipher<'c>(context: &Context<'c>) -> Result<Option<&'c SettingsCipher>> {
+    Ok(context.data::<ApiContext>()?.settings_cipher.as_deref())
 }
 
 /// `Server.settings`: empty for anyone but an owner, as if the server had none.
@@ -182,6 +214,8 @@ pub enum ServerSettingErrorCode {
     RepeatedSetting,
     /// More than 100 settings came in one change.
     TooManySettings,
+    /// A `SECRET` was given, and the server has no `KLAPZ_SETTINGS_KEY` to encrypt it with.
+    NoSettingsKey,
 }
 
 /// A problem with what was asked, as opposed to a failure of the server.
@@ -213,6 +247,11 @@ impl ServerSettingUserError {
                 "key",
                 ServerSettingErrorCode::RepeatedSetting,
                 format!("`{key}` is named more than once"),
+            ),
+            SettingError::NoSettingsKey => (
+                "value",
+                ServerSettingErrorCode::NoSettingsKey,
+                format!("`{key}` is a secret, and the server has no KLAPZ_SETTINGS_KEY to encrypt it with"),
             ),
         };
         Self {
@@ -282,7 +321,14 @@ pub(crate) async fn update_server_settings(
             value: setting.value.clone(),
         })
         .collect();
-    match settings::update_settings(repository(context)?, &updates, owner.user, now_epoch()).await?
+    match settings::update_settings(
+        repository(context)?,
+        cipher(context)?,
+        &updates,
+        owner.user,
+        now_epoch(),
+    )
+    .await?
     {
         Ok(changed) => Ok(UpdateServerSettingsPayload {
             client_mutation_id: input.client_mutation_id.clone(),

@@ -15,6 +15,8 @@ mod files;
 mod graphql;
 mod remote_tokens;
 mod streams;
+mod subtitle_files;
+mod translations;
 #[cfg(windows)]
 mod tray;
 mod web;
@@ -239,13 +241,23 @@ async fn start() -> Result<(), Box<dyn std::error::Error>> {
     let metadata: Arc<dyn MetadataRepository> =
         Arc::new(SqlMetadataRepository::new(connection.clone()));
     let directory: Arc<dyn AccountDirectory> = Arc::new(klapz_api_plex::plex_tv::PlexTv::new()?);
-    let transcoder = Arc::new(transcoder());
+    let transcoder = Arc::new(transcoder(&database_url));
     transcoder.remove_leftover_sessions();
     let settings: Arc<dyn klapz_core::settings::SettingsRepository> =
         Arc::new(klapz_db::SqlSettingsRepository::new(connection.clone()));
+    let settings_cipher = settings_cipher()?.map(Arc::new);
+    let translator: Arc<dyn klapz_core::translation::SubtitleTranslator> =
+        Arc::new(klapz_translator::LanguageModelTranslator::new());
+    let translations = Arc::new(translations::Translations::new(
+        Arc::clone(&transcoder),
+        Arc::clone(&translator),
+        Arc::clone(&settings),
+        settings_cipher.clone(),
+    ));
     let streams = Arc::new(streams::Streams::new(
         Arc::clone(&transcoder),
         Arc::clone(&settings),
+        translations,
     ));
     let locks = Arc::new(SessionLocks::default());
     let sessions = streams::Sessions {
@@ -255,7 +267,7 @@ async fn start() -> Result<(), Box<dyn std::error::Error>> {
     };
     clear_stale_sessions(&sessions).await?;
     let images_of_items = Arc::clone(&matching.repository);
-    let schema = build_schema(ApiContext {
+    let api = ApiContext {
         capabilities: ServerCapabilities::new(identity(), klapz_core::now_epoch()),
         library,
         metadata,
@@ -270,8 +282,11 @@ async fn start() -> Result<(), Box<dyn std::error::Error>> {
         session_locks: locks,
         scans: Arc::new(scans),
         settings,
+        settings_cipher,
+        translator: Some(translator),
         matching: Some(matching),
-    });
+    };
+    let schema = build_schema(api.clone());
     tokio::spawn(publish_paired_servers(
         Arc::clone(&users),
         Arc::clone(&directory),
@@ -307,6 +322,7 @@ async fn start() -> Result<(), Box<dyn std::error::Error>> {
         .merge(graphql::router(schema, Arc::clone(&sign_in)))
         .merge(admin::router())
         .merge(streams::router(sessions.clone()))
+        .merge(subtitle_files::router(streams.subtitle_files(), api))
         .merge(callbacks::router(Arc::clone(&transcoder)))
         .merge(artwork::router(Arc::clone(&reader.store)));
     let (app, web_served) = with_web_client(app);
@@ -609,6 +625,28 @@ fn session_key() -> Result<SessionKey, String> {
     }
 }
 
+/// What secret settings are encrypted with, from `KLAPZ_SETTINGS_KEY`.
+///
+/// Without one the server runs, and refuses to store a secret setting; one too short stops it.
+/// A different key from the one a secret was written with leaves that secret unset.
+fn settings_cipher() -> Result<Option<klapz_core::settings::SettingsCipher>, String> {
+    use klapz_core::settings::SettingsCipher;
+    match std::env::var("KLAPZ_SETTINGS_KEY") {
+        Ok(secret) if !secret.is_empty() => SettingsCipher::from_secret(&secret)
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "KLAPZ_SETTINGS_KEY: at least {} bytes are needed",
+                    SettingsCipher::MIN_SECRET_BYTES
+                )
+            }),
+        _ => {
+            tracing::warn!("KLAPZ_SETTINGS_KEY is not set: secret settings cannot be set");
+            Ok(None)
+        }
+    }
+}
+
 /// Whether the session cookie is for HTTPS only. On unless `KLAPZ_INSECURE_COOKIES=1`, for a
 /// server reached over plain HTTP on a local network; browsers count `http://localhost` as
 /// secure either way.
@@ -681,7 +719,7 @@ pub(crate) fn beside_executable(name: &str) -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.join(name))
 }
 
-fn transcoder() -> klapz_transcoder::Transcoder {
+fn transcoder(database_url: &str) -> klapz_transcoder::Transcoder {
     let bind = std::env::var("KLAPZ_BIND").unwrap_or_else(|_| DEFAULT_BIND.to_owned());
     let port = bind.rsplit(':').next().unwrap_or("32500");
     let binary = klapz_scanner::transcoder::binary();
@@ -706,6 +744,11 @@ fn transcoder() -> klapz_transcoder::Transcoder {
         fonts,
         // One per port, so that two servers on one machine never empty each other's.
         sessions_directory: std::env::temp_dir().join(format!("klapz-transcode-{port}")),
+        subtitles_directory: artwork::data_directory(
+            "KLAPZ_SUBTITLES_DIR",
+            "subtitles",
+            database_url,
+        ),
     })
 }
 

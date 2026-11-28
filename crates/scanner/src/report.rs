@@ -395,9 +395,6 @@ pub struct ProducedFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum FileRole {
-    /// An embedded subtitle track, extracted as is.
-    #[serde(rename_all = "camelCase")]
-    Subtitle { track: u32, codec: String },
     /// Roku's preview format: one JPEG every `interval_ms`.
     #[serde(rename_all = "camelCase")]
     PreviewIndex { frames: u32, interval_ms: u32 },

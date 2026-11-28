@@ -243,6 +243,7 @@ fn file(id: i64, version: i64, path: &str, size: i64) -> MediaFile {
 
 fn track(id: i64, file: i64, kind: StreamKind, position: i32, codec: &str) -> MediaStream {
     MediaStream {
+        translation: None,
         id: StreamId::new(id),
         file_id: PartId::new(file),
         kind,
@@ -603,6 +604,8 @@ impl Harness {
             streams: Arc::clone(&streams) as Arc<dyn klapz_core::stream::StreamEngine>,
             session_locks: Arc::default(),
             settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+            settings_cipher: None,
+            translator: None,
             scans: Arc::clone(&scans) as Arc<dyn klapz_core::scan::ScanControl>,
             matching: None,
         });

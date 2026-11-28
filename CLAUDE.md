@@ -206,11 +206,19 @@ without them saying so.
   dotted lower-case words, at least two, each of `a-z`, `0-9` and `_` starting with a letter,
   96 characters at most, the machinery it drives first: `transcoder.h264.preset`. Every
   setting is declared in `settings::DEFINITIONS`, by key, with its kind (`Choice`, `Integer`
-  with bounds, `Boolean`, `Address` — checked as a pairing's address is, empty for none), its
-  default and its description; a test holds every declared key to
+  with bounds, `Boolean`, `Address` — checked as a pairing's address is, empty for none —
+  `Languages`, ISO 639-1 codes `core::translation` knows, each once in its table's order,
+  `Text` on one line with a length, and `Secret`), its default and its description; a test
+  holds every declared key to
   the grammar and every default to its own kind. A row holds only a value an owner chose
   (`name`, `value`, `updated_at`, `updated_by`; `key` is reserved in MySQL), in canonical
-  form; forgetting it deletes the row and the default applies again. A key not declared is
+  form; forgetting it deletes the row and the default applies again. A `Secret` is written
+  and never read back: `core` seals it with AES-256-GCM under the SHA-256 of
+  `KLAPZ_SETTINGS_KEY` (`SettingsCipher`, the key as associated data, `v1:` and base64 of
+  nonce and ciphertext) before storage sees it, `ServerSetting.value` is empty for it and
+  `isDefault` says whether one is set, and only the machinery opens it (`secret_of`). Without
+  the key a secret is refused (`NO_SETTINGS_KEY`), forgetting one still works, and one that no
+  longer opens, the key changed since, reads as unset with a warning. A key not declared is
   refused (`UNKNOWN_SETTING`), never stored, and a stored value the setting no longer takes
   gives way to the default rather than reaching the machinery. Owners alone read and change
   them: `Server.settings(namespace:)` is empty for anyone else, and `updateServerSettings`
@@ -267,7 +275,9 @@ without them saying so.
   two processes per thumbnail cost more than the work.
 - **Reading a file is process supervision too.** `klapz-scanner` runs ffprobe and ffmpeg-plex
   on one file — `probe` (with `deep`, and the file's content and OpenSubtitles hashes, which
-  ffmpeg-plex's ffprobe prints), `identify` (size and time, from the file's metadata alone), `loudness`, `fingerprint`, `extract_subtitle`,
+  ffmpeg-plex's ffprobe prints), `identify` (size and time, from the file's metadata alone), `loudness`, `fingerprint`,
+  `extract_subtitles` and `decode_teletext` (the one engine that reads a subtitle out of a file,
+  for streams and translations alike),
   `preview_index` (the BIF, packed from ffmpeg's frames), `chapter_thumbs`, `artwork` — and reads
   their output into `klapz_scanner::report`. Every child is killed when the future running it is
   dropped: `server::analyzer` bounds a file's headers to a minute and its packets to ten, and
@@ -293,6 +303,24 @@ without them saying so.
   ffmpeg-plex, as the MP4 layout, the MPEG-TS packet length, H.264's sequence header, Matroska's
   languages and Chromaprint already are. Images through the `image` crate (above) are the one
   standing exception, and not a precedent.
+- **Subtitles are translated by a language model, offered as tracks of their own.** The repo
+  owner's design. An owner switches it on and chooses the languages, the provider (through the
+  `genai` crate, `klapz-translator`), the model and the provider's key, brought by the owner
+  (`subtitles.translation.*`, the key a `Secret`); then every file holding a complete text
+  subtitle (never pictures, forced or hearing-impaired subtitles) lists one more subtitle per
+  language its source is not in, `MediaStream.translation`, labelled `(AI)` on Plex and `AI` on
+  Jellyfin (`core::translation`). No row holds such a track: its id is derived from its file and
+  its language (from 2^48). The first read extracts the source through the subtitle engine,
+  sends it in batches side by side and hands each batch to the reader once those before it are
+  back (`server::translations`); whole, it is kept as `{source}_ai_{language}.srt` in the
+  file's directory of extracted subtitles, under the file's content hash
+  (`KLAPZ_SUBTITLES_DIR`), never pruned, and every user reads it from there. Any subtitle is
+  read apart at `GET /subtitles/{id}.{srt|vtt|ass|ttml}`, `id` the `MediaStream`'s global id,
+  extracted or translated if it has to be: no ticket, the caller's own credential as `token`
+  in the query (a session, a Plex or a Jellyfin token, as segments carry theirs; the adapters
+  redirect there with the token they were given), its rights the official API's
+  (`klapz_api::translation::subtitle_request`). Burned in, a translation is waited for whole. Parsing the SubRip ffmpeg wrote is not
+  parsing a media file: the cues are the engine's output.
 
 ### Access rights
 
@@ -756,6 +784,7 @@ startup.
 | `KLAPZ_DATABASE_URL` | `sqlite://klapz.db?mode=rwc` | Any SeaORM backend; migrations run on connect. |
 | `KLAPZ_ADMIN_PASSWORD` | *(none)* | The password of the built-in `admin` owner, set at every start. Unset, a new `admin` gets a generated one, printed once on standard output, and an existing one keeps its own. Outside the password policy (8 to 256 characters), the server refuses to start. The tools sign in with it. |
 | `KLAPZ_SESSION_SECRET` | *(drawn per process)* | The HS256 key sessions are signed with, 32 bytes at least. Without it, sessions end when the server stops. |
+| `KLAPZ_SETTINGS_KEY` | *(none)* | What secret settings (`subtitles.translation.api_key`) are encrypted with, 32 bytes at least, or the server refuses to start. Without it, a secret setting cannot be set; changed, the secrets written under the old one read as unset until written again. |
 | `KLAPZ_INSECURE_COOKIES` | *(off)* | `1` drops `Secure` from the session cookie, for plain HTTP on a local network. |
 | `KLAPZ_CORS_ORIGINS` | *(none)* | Origins of the web client besides `https://app.klapz.io` (and `localhost` / `127.0.0.1` on any port in a debug build), separated by commas: `https://klapz.example,http://192.168.1.2:5173`. They read every surface with the user's session, cookie included. A value that is not an origin stops the server. |
 | `KLAPZ_MACHINE_ID` | placeholder | Must be stable across restarts or clients stop recognizing the server. |
@@ -769,6 +798,7 @@ startup.
 | `KLAPZ_TRAY` | *(on, Windows only)* | `0` or `off` leaves the notification-area icon out. |
 | `KLAPZ_TMDB_TOKEN` | the project's, built in | TMDB's v4 read access token, sent as a bearer header. Built into `klapz-agents::credentials`, the repo owner's decision (`security.md`); a blank value keeps the built-in one. |
 | `KLAPZ_TVDB_API_KEY` | the project's, built in | TVDB's v4 key, built in likewise. |
+| `KLAPZ_SUBTITLES_DIR` | `subtitles` beside an SQLite database's file, else beside the executable | Where subtitles extracted from files are kept, `{content hash}/{index}.{ext}` (`path-{digest}` for a file without a hash), within 2 GiB, the least recently read pruned first; and their translations, `{source}_ai_{language}.srt`, never pruned. |
 | `KLAPZ_IMAGES_DIR` | `images` beside an SQLite database's file, else beside the executable | Where provider images are kept, originals, `provider/ab/{sha256(url)}.{ext}`; served from there when the provider no longer is. |
 | `KLAPZ_TVDB_PIN` | *(none)* | A TVDB subscriber's PIN, which a user-supported key requires. Never built in. Startup logs which providers have a key and from where, never the key. |
 | `KLAPZ_TRANSCODER_CODECS` | *(none)* | Plex's separately distributed codecs (`%LOCALAPPDATA%/Plex Media Server/Codecs/<build>`), which Plex's own binary needs. The rebuilt one has them built in and needs none. |
@@ -1160,7 +1190,9 @@ Next, as the repo owner asked: the library shelves `/hubs/sections/{id}` still l
   `MediaFile.readableAsIs`, direct play and HLS started through `startStream`, progress
   reports, played marks, favorites (`setFavorite`, per user and work, `user_favorite`,
   migration `m0041`). Jellyfin Web signs in, browses, searches and plays directly and through a
-  conversion, with item images and their `BlurHash`. Not yet: subtitles delivered to the client, remuxing,
+  conversion, with item images and their `BlurHash`; text subtitles delivered apart
+  (`DeliveryMethod: External`, `/Videos/{id}/{source}/Subtitles/{index}/…/Stream.{ext}`
+  redirecting to `/subtitles/{id}.{ext}`), translations among them. Not yet: remuxing,
   people and genre pages, search hints, the other clients tried (`docs/jellyfin/`).
   On the 35 test files, every field a file determines is the reference's — tracks, media sources,
   chapters, containers, durations, rates, filters — from what ffprobe states as printed, which the

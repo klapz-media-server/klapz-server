@@ -90,6 +90,7 @@ mod tests {
 
     fn track(kind: StreamKind, codec: &str, channels: Option<i32>) -> MediaStream {
         MediaStream {
+            translation: None,
             id: StreamId::new(1),
             file_id: PartId::new(1),
             kind,

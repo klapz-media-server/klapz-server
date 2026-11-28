@@ -81,10 +81,16 @@ async fn serve(
 }
 
 /// The images directory: `KLAPZ_IMAGES_DIR`, else `images` beside an `SQLite` database's file,
-/// else beside the executable. Beside the database rather than the binary, so that a rebuild or
-/// a `cargo clean` does not take the images with it.
+/// else beside the executable.
 pub fn images_directory(database_url: &str) -> PathBuf {
-    if let Some(configured) = std::env::var_os("KLAPZ_IMAGES_DIR").filter(|v| !v.is_empty()) {
+    data_directory("KLAPZ_IMAGES_DIR", "images", database_url)
+}
+
+/// A directory of the server's data: the one `variable` names, else `name` beside an `SQLite`
+/// database's file, else beside the executable. Beside the database rather than the binary, so
+/// that a rebuild or a `cargo clean` does not take what was kept with it.
+pub fn data_directory(variable: &str, name: &str, database_url: &str) -> PathBuf {
+    if let Some(configured) = std::env::var_os(variable).filter(|v| !v.is_empty()) {
         return PathBuf::from(configured);
     }
     let database_file = database_url
@@ -95,12 +101,12 @@ pub fn images_directory(database_url: &str) -> PathBuf {
     if let Some(directory) =
         database_file.and_then(|file| PathBuf::from(file).parent().map(PathBuf::from))
     {
-        return directory.join("images");
+        return directory.join(name);
     }
     std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|directory| directory.join("images")))
-        .unwrap_or_else(|| PathBuf::from("images"))
+        .and_then(|exe| exe.parent().map(|directory| directory.join(name)))
+        .unwrap_or_else(|| PathBuf::from(name))
 }
 
 #[derive(Debug, Clone)]

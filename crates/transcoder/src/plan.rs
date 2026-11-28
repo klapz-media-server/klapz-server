@@ -41,6 +41,9 @@ pub struct Track {
     pub language: Option<String>,
     /// The page a teletext track's subtitles are decoded from, when it declares one.
     pub teletext_page: Option<u16>,
+    /// For a subtitle in a file of its own rather than in the source, a translation: `index`
+    /// is then its position in that file.
+    pub file: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

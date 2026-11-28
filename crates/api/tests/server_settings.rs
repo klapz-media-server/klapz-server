@@ -12,6 +12,10 @@ use klapz_core::{Principal, ServerRole};
 use serde_json::{json, Value};
 
 fn schema(access: InMemoryAccess) -> ApiSchema {
+    schema_with_key(access, Some(&"k".repeat(32)))
+}
+
+fn schema_with_key(access: InMemoryAccess, settings_key: Option<&str>) -> ApiSchema {
     build_schema(ApiContext {
         capabilities: klapz_core::ServerCapabilities::new(
             klapz_core::ServerIdentity::new("0000000000000000000000000000000000000000", "0.1.0"),
@@ -30,6 +34,9 @@ fn schema(access: InMemoryAccess) -> ApiSchema {
         session_locks: Arc::default(),
         scans: Arc::new(klapz_core::testing::RecordedScans::default()),
         settings: Arc::new(InMemorySettings::default()),
+        settings_cipher: settings_key
+            .map(|key| Arc::new(klapz_core::settings::SettingsCipher::from_secret(key).unwrap())),
+        translator: None,
         matching: None,
     })
 }
@@ -100,7 +107,19 @@ async fn an_owner_reads_every_setting_with_its_default_in_force() {
         .iter()
         .map(|setting| setting["key"].as_str().unwrap())
         .collect();
-    assert_eq!(keys, ["general.public_url", "transcoder.h264.preset"]);
+    assert_eq!(
+        keys,
+        [
+            "general.public_url",
+            "subtitles.translation.api_key",
+            "subtitles.translation.enabled",
+            "subtitles.translation.endpoint",
+            "subtitles.translation.languages",
+            "subtitles.translation.model",
+            "subtitles.translation.provider",
+            "transcoder.h264.preset",
+        ]
+    );
 
     let data = run(
         &schema,
@@ -268,4 +287,110 @@ async fn a_change_applies_whole_or_not_at_all() {
             "updatedBy": null,
         }])
     );
+}
+
+const TRANSLATION: &str = r#"
+query Translation {
+  server {
+    settings(namespace: "subtitles.translation") {
+      nodes { key kind value isDefault choices maxLength }
+    }
+  }
+}"#;
+
+fn translation_setting<'a>(data: &'a Value, key: &str) -> &'a Value {
+    data["server"]["settings"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setting| setting["key"] == format!("subtitles.translation.{key}"))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_secret_is_written_and_never_read_back() {
+    let access = InMemoryAccess::default();
+    let owner = access.add_user("owner", ServerRole::Owner).unwrap();
+    let schema = schema(access);
+
+    let before = run(&schema, caller(&owner), TRANSLATION, json!({})).await;
+    assert_eq!(
+        translation_setting(&before, "api_key"),
+        &json!({
+            "key": "subtitles.translation.api_key",
+            "kind": "SECRET",
+            "value": "",
+            "isDefault": true,
+            "choices": null,
+            "maxLength": null,
+        })
+    );
+    assert_eq!(translation_setting(&before, "model")["kind"], "TEXT");
+    assert_eq!(translation_setting(&before, "model")["maxLength"], 128);
+    let languages = translation_setting(&before, "languages");
+    assert_eq!(languages["kind"], "LANGUAGES");
+    assert_eq!(languages["choices"][1], "fr");
+
+    let written = run(
+        &schema,
+        caller(&owner),
+        UPDATE,
+        json!({ "input": { "settings": [
+            { "key": "subtitles.translation.api_key", "value": "sk-secret" },
+            { "key": "subtitles.translation.languages", "value": "es, fr" },
+        ] } }),
+    )
+    .await;
+    assert_eq!(
+        written["updateServerSettings"]["settings"],
+        json!([
+            {
+                "key": "subtitles.translation.api_key",
+                "value": "",
+                "isDefault": false,
+                "updatedBy": { "username": "owner" },
+            },
+            {
+                "key": "subtitles.translation.languages",
+                "value": "fr,es",
+                "isDefault": false,
+                "updatedBy": { "username": "owner" },
+            },
+        ])
+    );
+    let after = run(&schema, caller(&owner), TRANSLATION, json!({})).await;
+    assert!(!after.to_string().contains("sk-secret"));
+    assert_eq!(translation_setting(&after, "api_key")["value"], "");
+    assert_eq!(translation_setting(&after, "api_key")["isDefault"], false);
+}
+
+#[tokio::test]
+async fn a_secret_is_refused_without_a_settings_key() {
+    let access = InMemoryAccess::default();
+    let owner = access.add_user("owner", ServerRole::Owner).unwrap();
+    let schema = schema_with_key(access, None);
+
+    let refused = run(
+        &schema,
+        caller(&owner),
+        UPDATE,
+        json!({ "input": { "settings": [
+            { "key": "subtitles.translation.api_key", "value": "sk-secret" },
+        ] } }),
+    )
+    .await;
+    assert_eq!(
+        refused["updateServerSettings"]["userErrors"],
+        json!([{ "field": ["settings", "0", "value"], "code": "NO_SETTINGS_KEY" }])
+    );
+    let forgotten = run(
+        &schema,
+        caller(&owner),
+        UPDATE,
+        json!({ "input": { "settings": [
+            { "key": "subtitles.translation.api_key", "value": null },
+        ] } }),
+    )
+    .await;
+    assert_eq!(forgotten["updateServerSettings"]["userErrors"], json!([]));
 }

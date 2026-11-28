@@ -8,6 +8,7 @@
 use crate::metadata::MediaStream;
 use crate::playback::{PlaybackOutput, StreamDecision};
 use crate::sidecar::{SidecarError, SidecarSource};
+use crate::translation::TranslationLanguage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamProtocol {
@@ -34,11 +35,54 @@ pub struct StreamTrack {
     pub bitrate: Option<i32>,
     /// The page a teletext track's subtitles are decoded from, when it declares one.
     pub teletext_page: Option<u16>,
+    /// Set on a subtitle no file holds yet: a language model's translation of another.
+    pub translation: Option<Box<TranslationOrder>>,
+}
+
+/// Where a subtitle's text is read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubtitleOrigin {
+    /// A track inside the media file, or a translation of one.
+    Track(StreamTrack),
+    /// A file beside the media.
+    Sidecar(SidecarSource),
+}
+
+/// A subtitle a language model makes from another of the same file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranslationOrder {
+    pub source: SubtitleOrigin,
+    /// The source as the name of what is kept tells it: its track's index (`4`, `4-p888` for a
+    /// teletext page), or `sidecar-` and a digest of its path.
+    pub source_key: String,
+    pub from: Option<&'static TranslationLanguage>,
+    pub to: &'static TranslationLanguage,
+    /// The work, `Title (2010)`, for the model to keep its names and register.
+    pub work: Option<String>,
+}
+
+/// A file a subtitle is read from or kept beside.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleMedia {
+    /// As stored. The engine opens it only once it is found to lie within one of `roots`.
+    pub path: String,
+    pub roots: Vec<String>,
+    /// What is extracted and translated from the file is kept under it.
+    pub content_hash: Option<String>,
+}
+
+/// A subtitle to be read whole, beside whatever plays its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleRequest {
+    pub media: SubtitleMedia,
+    pub origin: SubtitleOrigin,
+    pub format: SubtitleFormat,
 }
 
 impl StreamTrack {
     pub fn of(stream: &MediaStream) -> Self {
         Self {
+            translation: None,
             position: stream.position,
             codec: stream.codec.clone().unwrap_or_default(),
             language: stream.language.clone(),
@@ -66,10 +110,14 @@ pub struct StreamSource {
     pub bitrate: Option<i32>,
     pub frame_rate: Option<f64>,
     pub duration_ms: Option<i64>,
+    /// Its content's hash, as the scan stored it: what is extracted from the file is kept
+    /// under it.
+    pub content_hash: Option<String>,
     pub video: StreamTrack,
     pub audio: StreamTrack,
-    /// The subtitle tracks inside the file, sidecars aside: the engine may prepare those it
-    /// delivers beside the stream before the player asks, since it changes track by starting anew.
+    /// The subtitle tracks inside the file, sidecars aside, and its translations: the engine
+    /// may prepare those it delivers beside the stream before the player asks, since it changes
+    /// track by starting anew.
     pub subtitles: Vec<StreamTrack>,
 }
 
@@ -92,7 +140,8 @@ impl SubtitleOutput {
     pub fn decision(&self) -> StreamDecision {
         match self {
             Self::Text { track, format }
-                if SubtitleFormat::of_codec(&track.codec) == Some(*format) =>
+                if track.translation.is_none()
+                    && SubtitleFormat::of_codec(&track.codec) == Some(*format) =>
             {
                 StreamDecision::Copy
             }
@@ -400,6 +449,7 @@ mod tests {
 
     fn track(kind: crate::metadata::StreamKind, codec: &str) -> crate::metadata::MediaStream {
         crate::metadata::MediaStream {
+            translation: None,
             id: crate::ids::StreamId::new(1),
             file_id: crate::ids::PartId::new(1),
             kind,
@@ -458,6 +508,7 @@ mod tests {
         use crate::metadata::{StatedTrack, StreamKind, SubtitleAnalysis, TrackTraits};
 
         let stored = |pages: Option<&str>| MediaStream {
+            translation: None,
             id: StreamId::new(1),
             file_id: PartId::new(1),
             kind: StreamKind::Subtitle,
@@ -498,6 +549,7 @@ mod tests {
                 language: None,
                 bitrate: None,
                 teletext_page: None,
+                translation: None,
             };
             SubtitleOutput::Text { track, format }.decision()
         };
@@ -518,6 +570,7 @@ mod tests {
                 language: None,
                 bitrate: None,
                 teletext_page: None,
+                translation: None,
             },
             scale: 1.0,
         };
