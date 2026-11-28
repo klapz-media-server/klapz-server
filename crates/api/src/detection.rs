@@ -1,7 +1,7 @@
 //! `detectMarkers`: asking for an item's intros or credits to be found again.
 //!
-//! Detection runs by itself on what scans add, while the server's and the library's
-//! `markers.*.enabled` settings allow it; this is how a library's editors ask for an item they
+//! Detection runs by itself on what scans add, while the library's `markers.*.enabled` setting
+//! (its own, else the server's) allows it; this is how a library's editors ask for an item they
 //! know, as the reference's `PUT …/intro` and `…/credits` do.
 
 use async_graphql::{Context, Enum, InputObject, Result, SimpleObject, ID};

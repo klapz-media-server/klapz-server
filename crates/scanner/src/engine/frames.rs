@@ -1,6 +1,6 @@
 //! How a video's frames look towards its end, what credits detection reads: the reference
 //! samples a frame every two seconds from key frames alone (`fps=0.5` after `-skip_frame`,
-//! `docs/scanner/analysis.md`, §7) and runs a text detector on each; here ffmpeg's
+//! `docs/plex/scanner/analysis.md`, §7) and runs a text detector on each; here ffmpeg's
 //! `signalstats` measures each sample's brightness and colour instead, and the scan decides.
 
 use std::path::Path;

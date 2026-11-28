@@ -1,6 +1,6 @@
 use sea_orm::entity::prelude::*;
 
-/// The value chosen for one setting of one library.
+/// The value an owner chose for one library in place of the server's.
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "library_setting")]
 pub struct Model {

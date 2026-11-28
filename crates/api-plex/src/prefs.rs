@@ -16,7 +16,7 @@ use klapz_api::GlobalId;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::auth::Caller;
+use crate::auth::{AdminCaller, Caller};
 use crate::client::ClientIdentity;
 use crate::error::ApiError;
 use crate::gql;
@@ -73,7 +73,7 @@ query PlexLibrarySettings($id: ID!) {
   node(id: $id) {
     ... on Library {
       kind
-      settings(namespace: "markers") { edges { node { key value defaultValue } } }
+      settings(namespace: "markers") { edges { node { key value } } }
     }
   }
 }
@@ -179,8 +179,8 @@ async fn library_settings(
     data.node.ok_or(ApiError::NotFound)
 }
 
-/// The detection settings a library of this kind has. A caller who does not administer the
-/// library is given no value, and sees the defaults.
+/// The detection settings a library of this kind has. A caller who is not an owner of the
+/// server is given no value, and sees the defaults.
 fn detection_settings(library: &LibrarySettingsNode) -> Vec<Setting> {
     let has = |pref: &DetectionPref| match library.kind.as_str() {
         "SHOW" => true,
@@ -233,12 +233,12 @@ struct UserError {
     code: String,
 }
 
-/// `PUT /library/sections/{id}/prefs`, for a library's admins only; the others are told it does
+/// `PUT /library/sections/{id}/prefs`, for the server's owners only; the others are told it does
 /// not exist. The detection settings are changed, as `0`, `1`, `true` or `false`, and the two
 /// published at their defaults may be sent at them; any other setting is one this server
 /// cannot honor, and answers `501` with nothing changed.
 async fn change_section_prefs(
-    _caller: Caller,
+    _caller: AdminCaller,
     State(state): State<PlexState>,
     Path(section): Path<i64>,
     Query(params): Query<Vec<(String, String)>>,

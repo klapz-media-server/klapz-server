@@ -2,7 +2,7 @@
 //! again, bound onto the official API's `detectMarkers`.
 //!
 //! As on the reference, each answers `200` with an empty body at once and detection runs in the
-//! background (`docs/scanner/analysis.md`, §6 and §7); `force=1` replaces what was found. An
+//! background (`docs/plex/scanner/analysis.md`, §6 and §7); `force=1` replaces what was found. An
 //! episode's intro answers `404`, as measured: the reference finds intros on a season or a
 //! series, never on one episode. A library whose detection is off answers `403`, as the
 //! reference's test libraries, which have no such setting, answered `…/credits`. `threshold`,

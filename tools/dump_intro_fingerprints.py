@@ -1,7 +1,7 @@
 """Dumps seasons of the reference library with the fingerprints and markers it stored.
 
 Each season drawn at random gets, per episode, the Chromaprint fingerprint the reference's
-intro detection compared (blob type 5, `docs/scanner/analysis.md`, section 6) and the intro
+intro detection compared (blob type 5, `docs/plex/scanner/analysis.md`, section 6) and the intro
 and credits markers it found. `crates/core/examples/intro_replay.rs` runs our intro detection
 over the same fingerprints and compares.
 

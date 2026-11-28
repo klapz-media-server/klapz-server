@@ -1,8 +1,7 @@
-//! The values chosen for each library's settings.
-//!
-//! As `server_setting`, a row per setting chosen, named by its dotted key, a library's declared
-//! in `core::settings::LIBRARY_DEFINITIONS`; a setting at its default has no row. A row goes
-//! with its library.
+//! The values owners chose for one library in place of the server's, for the settings
+//! `core::settings` declares per library: one row per library and setting, none while the
+//! library follows the server. A row goes with its library; as in `server_setting`, no
+//! foreign key reaches `users`.
 
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::schema::{big_integer, big_integer_null, string};
@@ -34,6 +33,17 @@ impl MigrationTrait for Migration {
                             .to(LibrarySection::Table, LibrarySection::Id)
                             .on_delete(ForeignKeyAction::Cascade),
                     )
+                    .to_owned(),
+            )
+            .await?;
+        // Every library's value of a setting, as the analysis reads them.
+        manager
+            .create_index(
+                Index::create()
+                    .if_not_exists()
+                    .name("idx_library_setting_name")
+                    .table(LibrarySetting::Table)
+                    .col(LibrarySetting::Name)
                     .to_owned(),
             )
             .await

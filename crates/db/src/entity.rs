@@ -1,6 +1,6 @@
 //! `SeaORM` entities for our own schema.
 //!
-//! Deliberately not a copy of Plex's schema: `docs/plex-db-schema.md` records that one as a
+//! Deliberately not a copy of Plex's schema: `docs/plex/db-schema.md` records that one as a
 //! reference, including the parts we reject — packed key/value columns, denormalized display
 //! columns, and a column named `index`.
 //!
@@ -26,6 +26,7 @@ pub mod item_marker;
 pub mod item_rating;
 pub mod item_source;
 pub mod item_tag;
+pub mod item_theme;
 pub mod item_title_key;
 pub mod item_title_word;
 pub mod library_permission;
@@ -33,9 +34,9 @@ pub mod library_section;
 pub mod library_setting;
 pub mod marker_detection;
 pub mod media;
-pub mod media_analysis;
 pub mod media_part;
 pub mod media_stream;
+pub mod media_task;
 pub mod metadata_item;
 pub mod part_side_stream;
 pub mod person;

@@ -1646,7 +1646,7 @@ impl InMemoryMetadata {
                         .tracks_of(item.id)
                         .iter()
                         .filter_map(|track| track_field.of(track))
-                        .map(|value| FieldValue::Text(value.to_owned()))
+                        .map(|value| FieldValue::Text(value.into_owned()))
                         .collect(),
                 }
             })
@@ -3994,6 +3994,8 @@ pub struct RecordedScans {
             bool,
         )>,
     >,
+    /// How many times a setting of the analysis was said to change.
+    pub settings_changes: std::sync::atomic::AtomicUsize,
 }
 
 #[async_trait::async_trait]
@@ -4055,6 +4057,11 @@ impl crate::scan::ScanControl for RecordedScans {
             .get(&section)
             .cloned()
             .unwrap_or_default())
+    }
+
+    fn settings_changed(&self) {
+        self.settings_changes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn files(&self) -> &dyn crate::files::LibraryFiles {
@@ -4201,7 +4208,7 @@ impl crate::files::LibraryFiles for KnownDirectories {
 }
 
 /// Reads the files a scan queued in a library as the background analysis does — every file's
-/// headers, then its packets — from the analysis `read` gives for each stored path: the
+/// headers, then its packets, its extractions ending at once — from the analysis `read` gives for each stored path: the
 /// headers it states, then its deep analysis when it has one. A path `read` gives nothing for
 /// is a file that is not media.
 ///
@@ -4225,21 +4232,27 @@ pub async fn read_queued(
         }
         for file in files {
             let analysis = read(&file.path);
-            if file.analysis == crate::metadata::FileAnalysis::Pending {
-                let headers = analysis.map(|mut analysis| {
-                    analysis.deep = None;
-                    analysis
-                });
-                store.store_headers(&file, headers.as_ref(), now).await?;
-            } else {
-                let deep = analysis.and_then(|analysis| analysis.deep);
-                store.store_measurement(&file, deep.as_ref(), now).await?;
+            match file.task {
+                crate::scan::MediaTask::Headers => {
+                    let headers = analysis.map(|mut analysis| {
+                        analysis.deep = None;
+                        analysis
+                    });
+                    store.store_headers(&file, headers.as_ref(), now).await?;
+                }
+                crate::scan::MediaTask::Packets => {
+                    let deep = analysis.and_then(|analysis| analysis.deep);
+                    store.store_measurement(&file, deep.as_ref(), now).await?;
+                }
+                crate::scan::MediaTask::Subtitles | crate::scan::MediaTask::PreviewThumbnails => {
+                    store.finish_task(&file).await?;
+                }
             }
         }
     }
 }
 
-/// Settings held in memory, the server's and every library's.
+/// Server and library settings held in memory.
 #[derive(Debug, Default)]
 pub struct InMemorySettings {
     stored: std::sync::Mutex<
@@ -4281,6 +4294,25 @@ impl crate::settings::SettingsRepository for InMemorySettings {
             .collect())
     }
 
+    async fn library_values(
+        &self,
+        keys: &[&str],
+    ) -> Result<Vec<(SectionId, crate::settings::StoredSetting)>, crate::settings::SettingsError>
+    {
+        Ok(self
+            .stored_rows()
+            .iter()
+            .filter_map(|(scope, row)| match scope {
+                crate::settings::SettingScope::Library(section)
+                    if keys.contains(&row.key.as_str()) =>
+                {
+                    Some((*section, row.clone()))
+                }
+                _ => None,
+            })
+            .collect())
+    }
+
     async fn apply(
         &self,
         scope: crate::settings::SettingScope,
@@ -4294,7 +4326,7 @@ impl crate::settings::SettingsRepository for InMemorySettings {
             let key = match change {
                 SettingChange::Set { key, .. } | SettingChange::Reset { key } => *key,
             };
-            rows.retain(|(of, row)| *of != scope || row.key != key);
+            rows.retain(|(of, row)| !(*of == scope && row.key == key));
             if let SettingChange::Set { value, .. } = change {
                 rows.push((
                     scope,

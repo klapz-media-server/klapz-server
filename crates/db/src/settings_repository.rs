@@ -1,10 +1,9 @@
-//! Storage adapter for settings: the server's in `server_setting`, each library's in
-//! `library_setting`.
+//! Storage adapter for server settings, and the values libraries hold in place of them.
 
 use klapz_core::settings::{
     SettingChange, SettingScope, SettingsError, SettingsRepository, StoredSetting,
 };
-use klapz_core::UserId;
+use klapz_core::{SectionId, UserId};
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{
     ActiveValue, ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter,
@@ -35,15 +34,15 @@ impl SettingsRepository for SqlSettingsRepository {
             return Ok(Vec::new());
         }
         let keys = keys.iter().copied();
-        let rows = match scope {
+        Ok(match scope {
             SettingScope::Server => server_setting::Entity::find()
                 .filter(server_setting::Column::Name.is_in(keys))
                 .all(&self.connection)
                 .await
                 .map_err(storage)?
                 .into_iter()
-                .map(|row| (row.name, row.value, row.updated_at, row.updated_by))
-                .collect::<Vec<_>>(),
+                .map(|row| stored(row.name, row.value, row.updated_at, row.updated_by))
+                .collect(),
             SettingScope::Library(section) => library_setting::Entity::find()
                 .filter(library_setting::Column::LibrarySectionId.eq(section.get()))
                 .filter(library_setting::Column::Name.is_in(keys))
@@ -51,16 +50,29 @@ impl SettingsRepository for SqlSettingsRepository {
                 .await
                 .map_err(storage)?
                 .into_iter()
-                .map(|row| (row.name, row.value, row.updated_at, row.updated_by))
+                .map(|row| stored(row.name, row.value, row.updated_at, row.updated_by))
                 .collect(),
-        };
-        Ok(rows
+        })
+    }
+
+    async fn library_values(
+        &self,
+        keys: &[&str],
+    ) -> Result<Vec<(SectionId, StoredSetting)>, SettingsError> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(library_setting::Entity::find()
+            .filter(library_setting::Column::Name.is_in(keys.iter().copied()))
+            .all(&self.connection)
+            .await
+            .map_err(storage)?
             .into_iter()
-            .map(|(key, value, updated_at, updated_by)| StoredSetting {
-                key,
-                value,
-                updated_at,
-                updated_by: updated_by.map(UserId::new),
+            .map(|row| {
+                (
+                    SectionId::new(row.library_section_id),
+                    stored(row.name, row.value, row.updated_at, row.updated_by),
+                )
             })
             .collect())
     }
@@ -74,78 +86,100 @@ impl SettingsRepository for SqlSettingsRepository {
     ) -> Result<(), SettingsError> {
         let transaction = self.connection.begin().await.map_err(storage)?;
         for change in changes {
-            match (scope, change) {
-                (SettingScope::Server, SettingChange::Set { key, value }) => {
-                    set_server(&transaction, key, value, by, at).await?;
-                }
-                (SettingScope::Server, SettingChange::Reset { key }) => {
-                    server_setting::Entity::delete_by_id((*key).to_owned())
-                        .exec(&transaction)
-                        .await
-                        .map_err(storage)?;
-                }
-                (SettingScope::Library(section), SettingChange::Set { key, value }) => {
-                    library_setting::Entity::insert(library_setting::ActiveModel {
-                        library_section_id: ActiveValue::Set(section.get()),
-                        name: ActiveValue::Set((*key).to_owned()),
-                        value: ActiveValue::Set(value.clone()),
-                        updated_at: ActiveValue::Set(at),
-                        updated_by: ActiveValue::Set(Some(by.get())),
-                    })
-                    .on_conflict(
-                        OnConflict::columns([
-                            library_setting::Column::LibrarySectionId,
-                            library_setting::Column::Name,
-                        ])
-                        .update_columns([
-                            library_setting::Column::Value,
-                            library_setting::Column::UpdatedAt,
-                            library_setting::Column::UpdatedBy,
-                        ])
-                        .to_owned(),
-                    )
-                    .exec(&transaction)
-                    .await
-                    .map_err(storage)?;
-                }
-                (SettingScope::Library(section), SettingChange::Reset { key }) => {
-                    library_setting::Entity::delete_by_id((section.get(), (*key).to_owned()))
-                        .exec(&transaction)
-                        .await
-                        .map_err(storage)?;
+            match scope {
+                SettingScope::Server => apply_to_server(&transaction, change, by, at).await,
+                SettingScope::Library(section) => {
+                    apply_to_library(&transaction, section, change, by, at).await
                 }
             }
+            .map_err(storage)?;
         }
         transaction.commit().await.map_err(storage)
     }
 }
 
-async fn set_server(
+fn stored(key: String, value: String, updated_at: i64, updated_by: Option<i64>) -> StoredSetting {
+    StoredSetting {
+        key,
+        value,
+        updated_at,
+        updated_by: updated_by.map(UserId::new),
+    }
+}
+
+async fn apply_to_server(
     transaction: &DatabaseTransaction,
-    key: &str,
-    value: &str,
+    change: &SettingChange,
     by: UserId,
     at: i64,
-) -> Result<(), SettingsError> {
-    server_setting::Entity::insert(server_setting::ActiveModel {
-        name: ActiveValue::Set(key.to_owned()),
-        value: ActiveValue::Set(value.to_owned()),
-        updated_at: ActiveValue::Set(at),
-        updated_by: ActiveValue::Set(Some(by.get())),
-    })
-    .on_conflict(
-        OnConflict::column(server_setting::Column::Name)
-            .update_columns([
-                server_setting::Column::Value,
-                server_setting::Column::UpdatedAt,
-                server_setting::Column::UpdatedBy,
-            ])
-            .to_owned(),
-    )
-    .exec(transaction)
-    .await
-    .map_err(storage)
-    .map(drop)
+) -> Result<(), sea_orm::DbErr> {
+    match change {
+        SettingChange::Set { key, value } => {
+            server_setting::Entity::insert(server_setting::ActiveModel {
+                name: ActiveValue::Set((*key).to_owned()),
+                value: ActiveValue::Set(value.clone()),
+                updated_at: ActiveValue::Set(at),
+                updated_by: ActiveValue::Set(Some(by.get())),
+            })
+            .on_conflict(
+                OnConflict::column(server_setting::Column::Name)
+                    .update_columns([
+                        server_setting::Column::Value,
+                        server_setting::Column::UpdatedAt,
+                        server_setting::Column::UpdatedBy,
+                    ])
+                    .to_owned(),
+            )
+            .exec(transaction)
+            .await?;
+        }
+        SettingChange::Reset { key } => {
+            server_setting::Entity::delete_by_id((*key).to_owned())
+                .exec(transaction)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn apply_to_library(
+    transaction: &DatabaseTransaction,
+    section: SectionId,
+    change: &SettingChange,
+    by: UserId,
+    at: i64,
+) -> Result<(), sea_orm::DbErr> {
+    match change {
+        SettingChange::Set { key, value } => {
+            library_setting::Entity::insert(library_setting::ActiveModel {
+                library_section_id: ActiveValue::Set(section.get()),
+                name: ActiveValue::Set((*key).to_owned()),
+                value: ActiveValue::Set(value.clone()),
+                updated_at: ActiveValue::Set(at),
+                updated_by: ActiveValue::Set(Some(by.get())),
+            })
+            .on_conflict(
+                OnConflict::columns([
+                    library_setting::Column::LibrarySectionId,
+                    library_setting::Column::Name,
+                ])
+                .update_columns([
+                    library_setting::Column::Value,
+                    library_setting::Column::UpdatedAt,
+                    library_setting::Column::UpdatedBy,
+                ])
+                .to_owned(),
+            )
+            .exec(transaction)
+            .await?;
+        }
+        SettingChange::Reset { key } => {
+            library_setting::Entity::delete_by_id((section.get(), (*key).to_owned()))
+                .exec(transaction)
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 fn storage(error: sea_orm::DbErr) -> SettingsError {
@@ -157,23 +191,21 @@ mod tests {
     // A panicking test is a failing test, which is the intended reporting mechanism.
     #![allow(clippy::unwrap_used)]
 
-    use klapz_core::ids::SectionId;
     use klapz_core::settings::{
-        update_settings, value_of, SettingUpdate, H264_PRESET, LIBRARY_DETECTS_INTROS,
+        switches, update_library_settings, update_settings, value_of, SettingUpdate, DEEP_ANALYSIS,
+        H264_PRESET,
     };
     use sea_orm::ConnectionTrait;
 
     use super::*;
 
-    const SERVER: SettingScope = SettingScope::Server;
-
     async fn repository() -> SqlSettingsRepository {
         SqlSettingsRepository::new(crate::connect("sqlite::memory:").await.unwrap())
     }
 
-    fn update(key: &str, value: Option<&str>) -> SettingUpdate {
+    fn update(value: Option<&str>) -> SettingUpdate {
         SettingUpdate {
-            key: key.to_owned(),
+            key: H264_PRESET.key.to_owned(),
             value: value.map(str::to_owned),
         }
     }
@@ -182,22 +214,24 @@ mod tests {
     async fn a_value_is_kept_replaced_and_forgotten() {
         let repository = repository().await;
         let (first, second) = (UserId::new(1), UserId::new(2));
-        let preset = |value| update(H264_PRESET.key, value);
         assert_eq!(
-            value_of(&repository, SERVER, &H264_PRESET).await.unwrap(),
+            value_of(&repository, &H264_PRESET).await.unwrap(),
             "veryfast"
         );
 
-        update_settings(&repository, SERVER, &[preset(Some("slow"))], first, 10)
+        update_settings(&repository, &[update(Some("slow"))], first, 10)
             .await
             .unwrap()
             .unwrap();
-        update_settings(&repository, SERVER, &[preset(Some("medium"))], second, 20)
+        update_settings(&repository, &[update(Some("medium"))], second, 20)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(
-            repository.stored(SERVER, &[H264_PRESET.key]).await.unwrap(),
+            repository
+                .stored(SettingScope::Server, &[H264_PRESET.key])
+                .await
+                .unwrap(),
             [StoredSetting {
                 key: H264_PRESET.key.to_owned(),
                 value: "medium".to_owned(),
@@ -206,58 +240,71 @@ mod tests {
             }]
         );
 
-        update_settings(&repository, SERVER, &[preset(None)], first, 30)
+        update_settings(&repository, &[update(None)], first, 30)
             .await
             .unwrap()
             .unwrap();
         assert!(repository
-            .stored(SERVER, &[H264_PRESET.key])
+            .stored(SettingScope::Server, &[H264_PRESET.key])
             .await
             .unwrap()
             .is_empty());
         assert_eq!(
-            value_of(&repository, SERVER, &H264_PRESET).await.unwrap(),
+            value_of(&repository, &H264_PRESET).await.unwrap(),
             "veryfast"
         );
     }
 
     #[tokio::test]
-    async fn each_library_keeps_its_own_values_and_they_go_with_it() {
+    async fn a_librarys_value_is_its_own_and_goes_with_it() {
         let repository = repository().await;
-        for id in [1, 2] {
-            repository
-                .connection
-                .execute_unprepared(&format!(
-                    "INSERT INTO library_section (id, kind, title, language, uuid, created_at, \
-                     updated_at, content_changed_at, hidden) \
-                     VALUES ({id}, 'show', 'Series', 'en', 'u{id}', 0, 0, 0, false)"
-                ))
-                .await
-                .unwrap();
-        }
-        let (first, second) = (
-            SettingScope::Library(SectionId::new(1)),
-            SettingScope::Library(SectionId::new(2)),
-        );
-        let off = [update(LIBRARY_DETECTS_INTROS.key, Some("false"))];
-        update_settings(&repository, first, &off, UserId::new(1), 10)
+        repository
+            .connection
+            .execute_unprepared(
+                "INSERT INTO library_section (id, kind, title, language, uuid, created_at, \
+                 updated_at, content_changed_at, hidden) \
+                 VALUES (1, 'movie', 'Films', 'en', 'a', 0, 0, 0, false), \
+                 (2, 'show', 'Series', 'en', 'b', 0, 0, 0, false)",
+            )
+            .await
+            .unwrap();
+        let owner = UserId::new(1);
+        let off = SettingUpdate {
+            key: DEEP_ANALYSIS.key.to_owned(),
+            value: Some("false".to_owned()),
+        };
+        for section in [1, 2] {
+            update_library_settings(
+                &repository,
+                SectionId::new(section),
+                std::slice::from_ref(&off),
+                owner,
+                10,
+            )
             .await
             .unwrap()
             .unwrap();
-        let value = |scope| value_of(&repository, scope, &LIBRARY_DETECTS_INTROS);
-        assert_eq!(value(first).await.unwrap(), "false");
-        assert_eq!(value(second).await.unwrap(), "true");
+        }
         assert!(repository
-            .stored(SERVER, &[LIBRARY_DETECTS_INTROS.key])
+            .stored(SettingScope::Server, &[DEEP_ANALYSIS.key])
             .await
             .unwrap()
             .is_empty());
+        let deep = switches(&repository, &[&DEEP_ANALYSIS])
+            .await
+            .unwrap()
+            .remove(0);
+        assert!(deep.server);
+        assert_eq!(deep.except, [SectionId::new(1), SectionId::new(2)]);
 
         repository
             .connection
             .execute_unprepared("DELETE FROM library_section WHERE id = 1")
             .await
             .unwrap();
-        assert_eq!(value(first).await.unwrap(), "true");
+        assert_eq!(
+            switches(&repository, &[&DEEP_ANALYSIS]).await.unwrap()[0].except,
+            [SectionId::new(2)]
+        );
     }
 }

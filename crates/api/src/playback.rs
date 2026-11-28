@@ -803,8 +803,10 @@ impl Mutation {
         crate::settings::update_server_settings(context, input).await
     }
 
-    /// Changes settings of a library, all of them or none: one refused, nothing changes. For
-    /// the library's admins and the owners.
+    /// Changes the values one library holds in place of the server's, all of them or none:
+    /// one refused, nothing changes. A null value makes the library follow the server again.
+    /// Only a setting whose `ServerSetting.perLibrary` is true is taken. For the server's
+    /// owners only.
     async fn update_library_settings(
         &self,
         context: &Context<'_>,
@@ -817,7 +819,7 @@ impl Mutation {
     /// Asks for the intros or credits of a film, an episode, a season or a series to be
     /// found again, in the background: what failed is tried again, and with `force` what was
     /// found already, a marker set by hand aside. For the library's admins and the owners,
-    /// while the server's and the library's `markers.*.enabled` settings allow it.
+    /// while the library's `markers.*.enabled` setting allows it (its own, else the server's).
     async fn detect_markers(
         &self,
         context: &Context<'_>,

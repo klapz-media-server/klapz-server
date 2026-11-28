@@ -1,7 +1,7 @@
 //! Credits: where a film or an episode shows its names, and whether they run to its end.
 //!
 //! The reference samples a frame every two seconds and runs a text detector on each
-//! (`docs/scanner/analysis.md`, §7). Without a model in the server, the frames are read through
+//! (`docs/plex/scanner/analysis.md`, §7). Without a model in the server, the frames are read through
 //! ffmpeg's measurements instead: credits are names on black, so a frame is taken for credits
 //! when a tenth of it at least is black, nine tenths of it dark, nothing of it coloured, and yet
 //! some of it bright, the text. A dark scene has no pure black, or colour. On *Soul* this finds

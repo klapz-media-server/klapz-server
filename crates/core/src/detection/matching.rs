@@ -7,7 +7,7 @@
 //! of such values at one alignment with no gap over 3.5 seconds, and an episode keeps the span
 //! that a third of the others found in it, earliest edges taken. Over 60 seasons drawn from the
 //! reference library (791 episodes), it finds 454 of its 455 intros, starts a median 1.2 s and
-//! ends 1.0 s from it, and finds 18 the reference does not have (`docs/scanner/analysis.md`, §6).
+//! ends 1.0 s from it, and finds 18 the reference does not have (`docs/plex/scanner/analysis.md`, §6).
 
 #![allow(
     clippy::cast_precision_loss,

@@ -20,9 +20,9 @@ use sea_orm::{
     QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
 };
 
-use crate::entity::media_analysis::HEADERS;
+use crate::entity::media_task::HEADERS;
 use crate::entity::{
-    item_chapter, item_marker, marker_detection, media, media_analysis, media_part, metadata_item,
+    item_chapter, item_marker, marker_detection, media, media_part, media_task, metadata_item,
 };
 use crate::marker_store::{kind_name, work_marker};
 
@@ -112,14 +112,14 @@ fn unread_files(item: &ItemColumn) -> SelectStatement {
                 .equals((media::Entity, media::Column::Id)),
         )
         .inner_join(
-            media_analysis::Entity,
-            Expr::col((media_analysis::Entity, media_analysis::Column::MediaPartId))
+            media_task::Entity,
+            Expr::col((media_task::Entity, media_task::Column::MediaPartId))
                 .equals((media_part::Entity, media_part::Column::Id)),
         )
         .and_where(
             Expr::col((media::Entity, media::Column::MetadataItemId)).eq(Expr::col(item.clone())),
         )
-        .and_where(Expr::col((media_analysis::Entity, media_analysis::Column::Stage)).eq(HEADERS))
+        .and_where(Expr::col((media_task::Entity, media_task::Column::Task)).eq(HEADERS))
         .to_owned()
 }
 

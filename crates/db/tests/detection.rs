@@ -21,7 +21,7 @@ use klapz_core::ids::{RatingKey, SectionId};
 use klapz_core::scan::{
     AnalyzeError, MediaAnalyzer, NewItem, NewMedia, NewPart, ScanRepository, ShowKey,
 };
-use klapz_core::settings::{self, SettingScope, SettingUpdate};
+use klapz_core::settings::{self, SettingUpdate};
 use klapz_core::testing::{read_queued, InMemorySettings, KnownDirectories};
 use klapz_db::entity::{item_chapter, item_marker, library_section, section_root};
 use klapz_db::{SqlDetectionRepository, SqlLibraryRepository, SqlScanRepository};
@@ -346,12 +346,12 @@ async fn a_marker_set_by_hand_or_imported_is_kept_and_its_item_left_alone() {
 async fn a_library_with_detection_off_is_not_read() {
     let library = series().await;
     let off = [SettingUpdate {
-        key: settings::LIBRARY_DETECTS_INTROS.key.to_owned(),
+        key: settings::DETECT_INTROS.key.to_owned(),
         value: Some("false".to_owned()),
     }];
-    settings::update_settings(
+    settings::update_library_settings(
         library.settings.as_ref(),
-        SettingScope::Library(SERIES),
+        SERIES,
         &off,
         klapz_core::UserId::new(1),
         NOW,

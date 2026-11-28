@@ -1,6 +1,5 @@
-//! Intro and credits detection on the official API: a library's own settings, read and changed
-//! by its admins, and `detectMarkers`, which asks for an item to be looked at again while the
-//! settings allow it.
+//! Intro and credits detection on the official API: its settings, the server's and a library's
+//! own, and `detectMarkers`, which asks for an item to be looked at again while they allow it.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -27,7 +26,7 @@ fn section(id: i64, kind: SectionKind) -> LibrarySection {
         kind,
         title: format!("library {id}"),
         title_sort: None,
-        language: "fr-FR".to_owned(),
+        language: klapz_core::language::LanguageTag::parse("fr-FR").unwrap(),
         uuid: format!("uuid-{id}"),
         created_at: 0,
         updated_at: 0,
@@ -116,6 +115,14 @@ fn admin() -> Principal {
     user(&[(FILMS, LibraryRole::Admin), (SERIES, LibraryRole::Admin)])
 }
 
+fn owner() -> Principal {
+    Principal {
+        role: klapz_core::ServerRole::Owner,
+        libraries: LibraryAccess::All,
+        ..user(&[])
+    }
+}
+
 fn viewer() -> Principal {
     user(&[(FILMS, LibraryRole::Viewer), (SERIES, LibraryRole::Viewer)])
 }
@@ -137,16 +144,18 @@ fn node(id: i64) -> String {
     GlobalId::encode("Item", id)
 }
 
-const SETTINGS: &str = r"
+const SETTINGS: &str = r#"
 query Settings($id: ID!) {
-  node(id: $id) { ... on Library { settings { nodes { key value isDefault } } } }
-}";
+  node(id: $id) {
+    ... on Library { settings(namespace: "markers") { nodes { key value isInherited } } }
+  }
+}"#;
 
 const UPDATE: &str = r"
 mutation Update($input: UpdateLibrarySettingsInput!) {
   updateLibrarySettings(input: $input) {
     library { id }
-    settings { key value isDefault updatedBy { id } }
+    settings { key value isInherited }
     userErrors { field code }
   }
 }";
@@ -156,7 +165,7 @@ mutation Detect($input: DetectMarkersInput!) {
   detectMarkers(input: $input) { queued userErrors { field code } }
 }";
 
-async fn update(schema: &ApiSchema, caller: Principal, key: &str, value: &str) -> Value {
+async fn update(schema: &ApiSchema, caller: Principal, key: &str, value: Value) -> Value {
     run(
         schema,
         caller,
@@ -171,52 +180,42 @@ async fn update(schema: &ApiSchema, caller: Principal, key: &str, value: &str) -
 }
 
 #[tokio::test]
-async fn a_librarys_admins_read_and_change_its_settings_and_its_viewers_see_none() {
+async fn a_library_follows_the_servers_detection_settings_until_an_owner_gives_it_its_own() {
     let schema = schema(Arc::default());
     let listed = |data: Value| data["node"]["settings"]["nodes"].clone();
-    let read = run(&schema, admin(), SETTINGS, json!({ "id": library(SERIES) })).await;
+    let read = run(&schema, owner(), SETTINGS, json!({ "id": library(SERIES) })).await;
     assert_eq!(
         listed(read),
         json!([
-            { "key": "markers.credits.enabled", "value": "true", "isDefault": true },
-            { "key": "markers.intros.enabled", "value": "true", "isDefault": true },
+            { "key": "markers.credits.enabled", "value": "true", "isInherited": true },
+            { "key": "markers.intros.enabled", "value": "true", "isInherited": true },
         ])
     );
-    let read = run(
-        &schema,
-        viewer(),
-        SETTINGS,
-        json!({ "id": library(SERIES) }),
-    )
-    .await;
-    assert_eq!(listed(read), json!([]));
+    for caller in [admin(), viewer()] {
+        let read = run(&schema, caller, SETTINGS, json!({ "id": library(SERIES) })).await;
+        assert_eq!(listed(read), json!([]));
+    }
 
-    let changed = update(&schema, admin(), "markers.intros.enabled", " false").await;
+    let changed = update(&schema, owner(), "markers.intros.enabled", json!("false")).await;
     assert_eq!(changed["userErrors"], json!([]));
     assert_eq!(
         changed["settings"],
-        json!([{ "key": "markers.intros.enabled", "value": "false", "isDefault": false,
-                 "updatedBy": null }])
+        json!([{ "key": "markers.intros.enabled", "value": "false", "isInherited": false }])
     );
-    let read = run(&schema, admin(), SETTINGS, json!({ "id": library(SERIES) })).await;
-    assert_eq!(listed(read)[1]["value"], "false");
-    // The other library keeps its own.
-    let read = run(&schema, admin(), SETTINGS, json!({ "id": library(FILMS) })).await;
+    // The other library keeps following the server.
+    let read = run(&schema, owner(), SETTINGS, json!({ "id": library(FILMS) })).await;
     assert_eq!(listed(read)[1]["value"], "true");
 
-    let refused = update(&schema, admin(), "transcoder.h264.preset", "slow").await;
-    assert_eq!(
-        refused["userErrors"],
-        json!([{ "field": ["settings", "0", "key"], "code": "UNKNOWN_SETTING" }])
-    );
-    let refused = update(&schema, admin(), "markers.intros.enabled", "yes").await;
+    let refused = update(
+        &schema,
+        owner(),
+        "markers.detection.concurrency",
+        json!("2"),
+    )
+    .await;
+    assert_eq!(refused["userErrors"][0]["code"], "SERVER_ONLY");
+    let refused = update(&schema, owner(), "markers.intros.enabled", json!("yes")).await;
     assert_eq!(refused["userErrors"][0]["code"], "INVALID_VALUE");
-    let refused = update(&schema, viewer(), "markers.intros.enabled", "true").await;
-    assert_eq!(
-        refused["userErrors"],
-        json!([{ "field": ["libraryId"], "code": "LIBRARY_NOT_FOUND" }])
-    );
-    assert_eq!(refused["library"], Value::Null);
 }
 
 #[tokio::test]
@@ -265,10 +264,28 @@ async fn an_admin_asks_for_a_season_or_a_film_to_be_looked_at_again() {
     let refused = detect(viewer(), EPISODE, Value::Null).await;
     assert_eq!(refused["userErrors"][0]["code"], "ITEM_NOT_FOUND");
 
-    update(&schema, admin(), "markers.intros.enabled", "false").await;
+    update(&schema, owner(), "markers.intros.enabled", json!("false")).await;
     let refused = detect(admin(), EPISODE, json!(["INTRO"])).await;
     assert_eq!(refused["userErrors"][0]["code"], "DETECTION_DISABLED");
     let asked = detect(admin(), EPISODE, json!(["CREDITS"])).await;
     assert_eq!(asked["queued"], true);
     assert_eq!(scans.detections.lock().unwrap().len(), 3);
+
+    // A library's own value replaces the server's, whichever way.
+    update(&schema, owner(), "markers.intros.enabled", Value::Null).await;
+    let off = run(
+        &schema,
+        owner(),
+        r"mutation($input: UpdateServerSettingsInput!) {
+            updateServerSettings(input: $input) { userErrors { code } }
+        }",
+        json!({ "input": { "settings": [{ "key": "markers.intros.enabled", "value": "false" }] } }),
+    )
+    .await;
+    assert_eq!(off["updateServerSettings"]["userErrors"], json!([]));
+    let refused = detect(admin(), SEASON, json!(["INTRO"])).await;
+    assert_eq!(refused["userErrors"][0]["code"], "DETECTION_DISABLED");
+    update(&schema, owner(), "markers.intros.enabled", json!("true")).await;
+    let asked = detect(admin(), SEASON, json!(["INTRO"])).await;
+    assert_eq!(asked["queued"], true);
 }

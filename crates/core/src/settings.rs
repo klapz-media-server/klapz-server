@@ -1,12 +1,13 @@
-//! Settings: what an owner tunes while the server runs, for the whole server or for one
-//! library.
+//! Server settings: what an owner tunes while the server runs.
 //!
-//! Every setting is declared here, the server's in [`DEFINITIONS`] and a library's in
-//! [`LIBRARY_DEFINITIONS`], with its kind and its default; storage keeps only the values chosen.
-//! A key is dotted lower-case words, the machinery it drives first (`transcoder.h264.preset`),
-//! and a key not declared is refused, never stored. What the process needs before it can read
-//! its database — where to listen, the database itself, secrets, directories — stays in the
-//! environment.
+//! Every setting is declared here, in [`DEFINITIONS`], with its kind and its default; storage
+//! keeps only the values an owner chose. A key is dotted lower-case words, the machinery it
+//! drives first (`transcoder.h264.preset`), and a key not declared is refused, never stored.
+//! What the process needs before it can read its database — where to listen, the database
+//! itself, secrets, directories — stays in the environment.
+//!
+//! A setting declared `per_library` may also be given a value for one library, which that
+//! library follows instead of the server's; a library that holds none follows the server.
 
 use crate::ids::{SectionId, UserId};
 
@@ -24,8 +25,13 @@ pub const MAX_UPDATES: usize = 100;
 pub enum SettingKind {
     /// One of these words, written as listed.
     Choice(&'static [&'static str]),
-    /// A whole number between these bounds, both included.
-    Integer { minimum: i64, maximum: i64 },
+    /// A whole number between these bounds, both included; when `optional`, also empty for
+    /// none.
+    Integer {
+        minimum: i64,
+        maximum: i64,
+        optional: bool,
+    },
     /// `true` or `false`.
     Boolean,
     /// An address clients can be sent to, as a pairing takes one: `http` or `https`, a host,
@@ -41,6 +47,15 @@ pub struct SettingDefinition {
     /// The value in force while no owner chose one, in its canonical form.
     pub default: &'static str,
     pub description: &'static str,
+    /// Whether a library may hold a value of its own, which it follows instead of the server's.
+    pub per_library: bool,
+}
+
+/// Where a value is kept: the server's, or one library's in place of the server's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingScope {
+    Server,
+    Library(SectionId),
 }
 
 /// x264's presets, fastest first: each trades encoding speed for compression.
@@ -65,6 +80,24 @@ pub const H264_PRESET: SettingDefinition = SettingDefinition {
                   preset makes a smaller or sharper picture at the same bitrate and costs more \
                   processor time; too slow a one cannot keep up with playback. Applies from the \
                   next stream.",
+    per_library: false,
+};
+
+pub const H264_CRF: SettingDefinition = SettingDefinition {
+    key: "transcoder.h264.crf",
+    // x264's range for 8-bit video, which is all the server encodes.
+    kind: SettingKind::Integer {
+        minimum: 0,
+        maximum: 51,
+        optional: true,
+    },
+    default: "",
+    description: "The constant rate factor x264 aims for on every video the server converts to \
+                  H.264, from 0 (lossless) to 51: lower is sharper and costs more bits, within \
+                  the bitrate the stream's quality allows either way. Empty, each quality keeps \
+                  the factor measured on the reference for it, from 16 to 24. Applies from the \
+                  next stream.",
+    per_library: false,
 };
 
 pub const PUBLIC_URL: SettingDefinition = SettingDefinition {
@@ -74,27 +107,106 @@ pub const PUBLIC_URL: SettingDefinition = SettingDefinition {
     description: "The address the server is reached at from outside its network, such as a \
                   domain or a tunnel leading to it: `https://media.example.com`. Empty when the \
                   server is only reached at the addresses it listens on.",
+    per_library: false,
+};
+
+/// The most tasks of one kind the analysis runs at once: each a process reading a whole file,
+/// often over a network share.
+pub const MAX_CONCURRENT_TASKS: i64 = 16;
+
+const fn concurrency(
+    key: &'static str,
+    default: &'static str,
+    description: &'static str,
+) -> SettingDefinition {
+    SettingDefinition {
+        key,
+        kind: SettingKind::Integer {
+            minimum: 1,
+            maximum: MAX_CONCURRENT_TASKS,
+            optional: false,
+        },
+        default,
+        description,
+        per_library: false,
+    }
+}
+
+pub const HEADERS_CONCURRENCY: SettingDefinition = concurrency(
+    "analysis.concurrency.headers",
+    "2",
+    "How many files have their headers read at once, over every library: the quick analysis \
+     that makes a file playable, with its name, size and hashes. Each read is a process \
+     reading the start of a file.",
+);
+
+pub const DEEP_ANALYSIS_CONCURRENCY: SettingDefinition = concurrency(
+    "analysis.concurrency.deep",
+    "1",
+    "How many files have their packets measured at once, over every library. Each is a \
+     process reading a whole file.",
+);
+
+pub const SUBTITLE_EXTRACTION_CONCURRENCY: SettingDefinition = concurrency(
+    "analysis.concurrency.subtitles",
+    "1",
+    "How many files have their subtitle tracks extracted at once, over every library. Each is \
+     a process reading a whole file.",
+);
+
+pub const PREVIEW_THUMBNAILS_CONCURRENCY: SettingDefinition = concurrency(
+    "analysis.concurrency.preview_thumbnails",
+    "1",
+    "How many files have their seeking thumbnails made at once, over every library. Each is a \
+     process decoding every key frame of a video.",
+);
+
+pub const DEEP_ANALYSIS: SettingDefinition = SettingDefinition {
+    key: "analysis.deep",
+    kind: SettingKind::Boolean,
+    default: "true",
+    description: "Whether every file's packets are read once its headers are, to measure its \
+                  tracks' bitrates and its duration rather than trust what the file declares. \
+                  It reads the whole file. A file's headers, name, size and hashes are always \
+                  read.",
+    per_library: true,
+};
+
+pub const SUBTITLE_EXTRACTION: SettingDefinition = SettingDefinition {
+    key: "analysis.subtitles",
+    kind: SettingKind::Boolean,
+    default: "true",
+    description: "Whether the subtitle tracks inside every file are extracted to files of their \
+                  own, kept by the file's content hash: a copy of a file already extracted is \
+                  not extracted again. It reads the whole file.",
+    per_library: true,
+};
+
+pub const PREVIEW_THUMBNAILS: SettingDefinition = SettingDefinition {
+    key: "analysis.preview_thumbnails",
+    kind: SettingKind::Boolean,
+    // The reference's `GenerateBIFBehavior`, as measured: `asap`.
+    default: "true",
+    description: "Whether every video gets its seeking thumbnails, a picture every two seconds \
+                  packed into a BIF, kept by the file's content hash: a copy of a file already \
+                  done is not done again. It decodes every key frame of the video.",
+    per_library: true,
 };
 
 pub const DETECT_INTROS: SettingDefinition = SettingDefinition {
     key: "markers.intros.enabled",
     kind: SettingKind::Boolean,
     default: "true",
-    description: "Whether the server finds where the intros of series' episodes start and end, \
-                  by comparing the sound of each season's episodes, so that players can offer \
-                  to skip them. A library's own `markers.intros.enabled` also has to be on. An \
-                  intro set by hand or imported is never replaced.",
+    description: "Whether the server finds where the intros of series' episodes start and end,                   from their chapters' titles or by comparing the sound of each season's                   episodes, so that players can offer to skip them. An intro set by hand or                   imported is never replaced; turned off, nothing already found is removed.",
+    per_library: true,
 };
 
 pub const DETECT_CREDITS: SettingDefinition = SettingDefinition {
     key: "markers.credits.enabled",
     kind: SettingKind::Boolean,
     default: "true",
-    description: "Whether the server finds the credits of films and episodes, from how their \
-                  last quarter looks and, for episodes, from the sound a season's endings share, \
-                  so that players can offer to skip them. A library's own \
-                  `markers.credits.enabled` also has to be on. Credits set by hand or imported \
-                  are never replaced.",
+    description: "Whether the server finds the credits of films and episodes, from their                   chapters' titles, from how their last quarter looks and, for episodes, from                   the sound a season's endings share, so that players can offer to skip them.                   Credits set by hand or imported are never replaced; turned off, nothing                   already found is removed.",
+    per_library: true,
 };
 
 pub const DETECTION_CONCURRENCY: SettingDefinition = SettingDefinition {
@@ -102,67 +214,34 @@ pub const DETECTION_CONCURRENCY: SettingDefinition = SettingDefinition {
     kind: SettingKind::Integer {
         minimum: 1,
         maximum: 8,
+        optional: false,
     },
     default: "1",
-    description: "How many films or seasons the intro and credits detection reads at once, each \
-                  through one ffmpeg process at a time, which decodes a file's sound or its key \
-                  frames, often over a network share. Applies from the next one started.",
+    description: "How many films or seasons the intro and credits detection reads at once, each                   through one ffmpeg process at a time, which decodes a file's sound or its key                   frames, often over a network share. Applies from the next one started.",
+    per_library: false,
 };
 
-/// Every setting of the server, by key.
+/// Every setting, by key.
 pub const DEFINITIONS: &[SettingDefinition] = &[
+    DEEP_ANALYSIS_CONCURRENCY,
+    HEADERS_CONCURRENCY,
+    PREVIEW_THUMBNAILS_CONCURRENCY,
+    SUBTITLE_EXTRACTION_CONCURRENCY,
+    DEEP_ANALYSIS,
+    PREVIEW_THUMBNAILS,
+    SUBTITLE_EXTRACTION,
     PUBLIC_URL,
     DETECT_CREDITS,
     DETECTION_CONCURRENCY,
     DETECT_INTROS,
+    H264_CRF,
     H264_PRESET,
 ];
 
-pub const LIBRARY_DETECTS_INTROS: SettingDefinition = SettingDefinition {
-    key: "markers.intros.enabled",
-    kind: SettingKind::Boolean,
-    default: "true",
-    description: "Whether the intros of this library's series are detected, while the server's \
-                  `markers.intros.enabled` is on. Turned off, nothing already found is removed.",
-};
-
-pub const LIBRARY_DETECTS_CREDITS: SettingDefinition = SettingDefinition {
-    key: "markers.credits.enabled",
-    kind: SettingKind::Boolean,
-    default: "true",
-    description: "Whether the credits of this library's films and episodes are detected, while \
-                  the server's `markers.credits.enabled` is on. Turned off, nothing already \
-                  found is removed.",
-};
-
-/// Every setting of a library, by key.
-pub const LIBRARY_DEFINITIONS: &[SettingDefinition] =
-    &[LIBRARY_DETECTS_CREDITS, LIBRARY_DETECTS_INTROS];
-
-/// What a setting applies to: the server as a whole, or one library.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SettingScope {
-    Server,
-    Library(SectionId),
-}
-
-impl SettingScope {
-    /// The settings declared for this scope.
-    #[must_use]
-    pub const fn definitions(self) -> &'static [SettingDefinition] {
-        match self {
-            Self::Server => DEFINITIONS,
-            Self::Library(_) => LIBRARY_DEFINITIONS,
-        }
-    }
-
-    /// The setting declared under this key, in this scope.
-    #[must_use]
-    pub fn definition(self, key: &str) -> Option<&'static SettingDefinition> {
-        self.definitions()
-            .iter()
-            .find(|definition| definition.key == key)
-    }
+/// The setting declared under this key.
+#[must_use]
+pub fn definition(key: &str) -> Option<&'static SettingDefinition> {
+    DEFINITIONS.iter().find(|definition| definition.key == key)
 }
 
 /// Whether `key` is written as a key must be: at least two words separated by dots, each of
@@ -194,6 +273,8 @@ pub enum SettingError {
     InvalidValue,
     /// The same key came twice in one change.
     RepeatedSetting,
+    /// A library was given a value of a setting that is the server's alone.
+    ServerOnly,
 }
 
 impl SettingDefinition {
@@ -213,7 +294,10 @@ impl SettingDefinition {
                 .iter()
                 .find(|choice| **choice == value)
                 .map(|choice| (*choice).to_owned()),
-            SettingKind::Integer { minimum, maximum } => value
+            SettingKind::Integer { optional: true, .. } if value.is_empty() => Some(String::new()),
+            SettingKind::Integer {
+                minimum, maximum, ..
+            } => value
                 .parse::<i64>()
                 .ok()
                 .filter(|number| (minimum..=maximum).contains(number))
@@ -279,14 +363,20 @@ pub enum SettingsError {
 
 #[async_trait::async_trait]
 pub trait SettingsRepository: Send + Sync + std::fmt::Debug {
-    /// The stored values of these keys in this scope. A key no owner set is absent.
+    /// The values of these keys stored in `scope`. A key no owner set there is absent.
     async fn stored(
         &self,
         scope: SettingScope,
         keys: &[&str],
     ) -> Result<Vec<StoredSetting>, SettingsError>;
 
-    /// Applies every change in this scope, or none.
+    /// The values of these keys that libraries hold, by library.
+    async fn library_values(
+        &self,
+        keys: &[&str],
+    ) -> Result<Vec<(SectionId, StoredSetting)>, SettingsError>;
+
+    /// Applies every change in `scope`, or none.
     async fn apply(
         &self,
         scope: SettingScope,
@@ -296,78 +386,195 @@ pub trait SettingsRepository: Send + Sync + std::fmt::Debug {
     ) -> Result<(), SettingsError>;
 }
 
-/// The settings of `scope` under `namespace`, or all of them, by key.
+/// The settings under `namespace`, or all of them, by key.
 ///
 /// # Errors
 ///
 /// When storage fails.
 pub async fn settings(
     repository: &dyn SettingsRepository,
-    scope: SettingScope,
     namespace: Option<&str>,
 ) -> Result<Vec<Setting>, SettingsError> {
-    let definitions: Vec<&'static SettingDefinition> = scope
-        .definitions()
+    let definitions: Vec<&'static SettingDefinition> = DEFINITIONS
         .iter()
         .filter(|definition| {
             namespace.is_none_or(|namespace| in_namespace(definition.key, namespace))
         })
         .collect();
-    with_stored(repository, scope, definitions).await
+    with_stored(repository, definitions).await
 }
 
-/// The value in force for one setting of `scope`.
+/// The value in force for one setting.
 ///
 /// # Errors
 ///
 /// When storage fails.
 pub async fn value_of(
     repository: &dyn SettingsRepository,
-    scope: SettingScope,
     definition: &'static SettingDefinition,
 ) -> Result<String, SettingsError> {
     let stored = repository
-        .stored(scope, &[definition.key])
+        .stored(SettingScope::Server, &[definition.key])
         .await?
         .into_iter()
         .next();
     Ok(Setting { definition, stored }.value())
 }
 
-/// Whether a boolean setting of `scope` is on.
+/// The values in force for these settings, the server's, in the order given.
 ///
 /// # Errors
 ///
 /// When storage fails.
-pub async fn is_on(
+pub async fn values_of(
     repository: &dyn SettingsRepository,
-    scope: SettingScope,
-    definition: &'static SettingDefinition,
-) -> Result<bool, SettingsError> {
-    Ok(value_of(repository, scope, definition).await? == "true")
+    definitions: &[&'static SettingDefinition],
+) -> Result<Vec<String>, SettingsError> {
+    Ok(with_stored(repository, definitions.to_vec())
+        .await?
+        .iter()
+        .map(Setting::value)
+        .collect())
+}
+
+/// Where a per-library boolean setting is on: the server's value, and the libraries that hold
+/// the other one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Switch {
+    pub server: bool,
+    pub except: Vec<SectionId>,
+}
+
+impl Switch {
+    #[must_use]
+    pub fn is_on(&self, section: SectionId) -> bool {
+        self.server != self.except.contains(&section)
+    }
+}
+
+/// Where each of these per-library boolean settings is on, for every library at once, in the
+/// order given: what work run over every library reads before each round of it.
+///
+/// # Errors
+///
+/// When storage fails.
+pub async fn switches(
+    repository: &dyn SettingsRepository,
+    definitions: &[&'static SettingDefinition],
+) -> Result<Vec<Switch>, SettingsError> {
+    let servers = with_stored(repository, definitions.to_vec()).await?;
+    let libraries = repository.library_values(&keys(definitions)).await?;
+    Ok(servers
+        .iter()
+        .map(|setting| {
+            let definition = setting.definition;
+            let server = setting.value() == "true";
+            let except = libraries
+                .iter()
+                .filter(|(_, stored)| stored.key == definition.key)
+                .filter(|(_, stored)| {
+                    definition
+                        .check(&stored.value)
+                        .is_ok_and(|value| (value == "true") != server)
+                })
+                .map(|(section, _)| *section)
+                .collect();
+            Switch { server, except }
+        })
+        .collect())
+}
+
+/// A per-library setting as one library sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibrarySetting {
+    /// The server's, which the library follows while it holds no value of its own.
+    pub server: Setting,
+    /// The library's own value, if an owner chose one.
+    pub stored: Option<StoredSetting>,
+}
+
+impl LibrarySetting {
+    /// The value in force for the library: its own, else the server's. A value of its own the
+    /// setting no longer takes gives way to the server's.
+    #[must_use]
+    pub fn value(&self) -> String {
+        self.stored
+            .as_ref()
+            .and_then(|stored| self.server.definition.check(&stored.value).ok())
+            .unwrap_or_else(|| self.server.value())
+    }
+}
+
+/// The per-library settings under `namespace`, or all of them, as `section` sees them, by key.
+///
+/// # Errors
+///
+/// When storage fails.
+pub async fn library_settings(
+    repository: &dyn SettingsRepository,
+    section: SectionId,
+    namespace: Option<&str>,
+) -> Result<Vec<LibrarySetting>, SettingsError> {
+    let definitions: Vec<&'static SettingDefinition> = DEFINITIONS
+        .iter()
+        .filter(|definition| definition.per_library)
+        .filter(|definition| {
+            namespace.is_none_or(|namespace| in_namespace(definition.key, namespace))
+        })
+        .collect();
+    of_library(repository, section, definitions).await
+}
+
+async fn of_library(
+    repository: &dyn SettingsRepository,
+    section: SectionId,
+    definitions: Vec<&'static SettingDefinition>,
+) -> Result<Vec<LibrarySetting>, SettingsError> {
+    if definitions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stored = repository
+        .stored(SettingScope::Library(section), &keys(&definitions))
+        .await?;
+    Ok(with_stored(repository, definitions)
+        .await?
+        .into_iter()
+        .map(|server| LibrarySetting {
+            stored: take(&mut stored, server.definition.key),
+            server,
+        })
+        .collect())
+}
+
+fn keys(definitions: &[&'static SettingDefinition]) -> Vec<&'static str> {
+    definitions
+        .iter()
+        .map(|definition| definition.key)
+        .collect()
+}
+
+fn take(stored: &mut Vec<StoredSetting>, key: &str) -> Option<StoredSetting> {
+    stored
+        .iter()
+        .position(|row| row.key == key)
+        .map(|at| stored.swap_remove(at))
 }
 
 async fn with_stored(
     repository: &dyn SettingsRepository,
-    scope: SettingScope,
     definitions: Vec<&'static SettingDefinition>,
 ) -> Result<Vec<Setting>, SettingsError> {
     if definitions.is_empty() {
         return Ok(Vec::new());
     }
-    let keys: Vec<&str> = definitions
-        .iter()
-        .map(|definition| definition.key)
-        .collect();
-    let mut stored = repository.stored(scope, &keys).await?;
+    let mut stored = repository
+        .stored(SettingScope::Server, &keys(&definitions))
+        .await?;
     Ok(definitions
         .into_iter()
         .map(|definition| Setting {
             definition,
-            stored: stored
-                .iter()
-                .position(|row| row.key == definition.key)
-                .map(|at| stored.swap_remove(at)),
+            stored: take(&mut stored, definition.key),
         })
         .collect())
 }
@@ -394,18 +601,56 @@ pub struct Rejected {
 /// When storage fails.
 pub async fn update_settings(
     repository: &dyn SettingsRepository,
-    scope: SettingScope,
     updates: &[SettingUpdate],
     by: UserId,
     at: i64,
 ) -> Result<Result<Vec<Setting>, Vec<Rejected>>, SettingsError> {
+    let changes = match checked(updates, SettingScope::Server) {
+        Ok(changes) => changes,
+        Err(rejected) => return Ok(Err(rejected)),
+    };
+    repository
+        .apply(SettingScope::Server, &changes, by, at)
+        .await?;
+    Ok(Ok(with_stored(repository, named(&changes)).await?))
+}
+
+/// Checks every update of a library's own values, then applies them all at once, as
+/// [`update_settings`] does: a value is the library's own, `None` makes it follow the server
+/// again. Only a per-library setting is taken.
+///
+/// # Errors
+///
+/// When storage fails.
+pub async fn update_library_settings(
+    repository: &dyn SettingsRepository,
+    section: SectionId,
+    updates: &[SettingUpdate],
+    by: UserId,
+    at: i64,
+) -> Result<Result<Vec<LibrarySetting>, Vec<Rejected>>, SettingsError> {
+    let scope = SettingScope::Library(section);
+    let changes = match checked(updates, scope) {
+        Ok(changes) => changes,
+        Err(rejected) => return Ok(Err(rejected)),
+    };
+    repository.apply(scope, &changes, by, at).await?;
+    Ok(Ok(of_library(repository, section, named(&changes)).await?))
+}
+
+fn checked(
+    updates: &[SettingUpdate],
+    scope: SettingScope,
+) -> Result<Vec<SettingChange>, Vec<Rejected>> {
     let mut changes = Vec::with_capacity(updates.len());
     let mut rejected = Vec::new();
     for (index, update) in updates.iter().enumerate() {
-        let checked = scope
-            .definition(&update.key)
+        let checked = definition(&update.key)
             .ok_or(SettingError::UnknownSetting)
             .and_then(|definition| {
+                if matches!(scope, SettingScope::Library(_)) && !definition.per_library {
+                    return Err(SettingError::ServerOnly);
+                }
                 if updates[..index]
                     .iter()
                     .any(|before| before.key == update.key)
@@ -427,17 +672,20 @@ pub async fn update_settings(
             Err(error) => rejected.push(Rejected { index, error }),
         }
     }
-    if !rejected.is_empty() {
-        return Ok(Err(rejected));
+    if rejected.is_empty() {
+        Ok(changes)
+    } else {
+        Err(rejected)
     }
-    repository.apply(scope, &changes, by, at).await?;
-    let named = changes
+}
+
+fn named(changes: &[SettingChange]) -> Vec<&'static SettingDefinition> {
+    changes
         .iter()
         .filter_map(|change| match change {
-            SettingChange::Set { key, .. } | SettingChange::Reset { key } => scope.definition(key),
+            SettingChange::Set { key, .. } | SettingChange::Reset { key } => definition(key),
         })
-        .collect();
-    Ok(Ok(with_stored(repository, scope, named).await?))
+        .collect()
 }
 
 #[cfg(test)]
@@ -450,13 +698,7 @@ mod tests {
 
     #[test]
     fn every_definition_is_well_formed() {
-        for definitions in [DEFINITIONS, LIBRARY_DEFINITIONS] {
-            definitions_are_well_formed(definitions);
-        }
-    }
-
-    fn definitions_are_well_formed(definitions: &[SettingDefinition]) {
-        for (index, definition) in definitions.iter().enumerate() {
+        for (index, definition) in DEFINITIONS.iter().enumerate() {
             assert!(is_valid_key(definition.key), "{}", definition.key);
             assert_eq!(
                 definition.check(definition.default).as_deref(),
@@ -465,7 +707,7 @@ mod tests {
                 definition.key
             );
             assert!(!definition.description.is_empty(), "{}", definition.key);
-            if let Some(next) = definitions.get(index + 1) {
+            if let Some(next) = DEFINITIONS.get(index + 1) {
                 assert!(definition.key < next.key, "{} out of order", next.key);
             }
         }
@@ -515,6 +757,7 @@ mod tests {
             kind: SettingKind::Integer {
                 minimum: 1,
                 maximum: 16,
+                optional: false,
             },
             default: "2",
             ..H264_PRESET
@@ -524,6 +767,15 @@ mod tests {
         assert_eq!(integer.check("17"), Err(SettingError::InvalidValue));
         assert_eq!(integer.check("0"), Err(SettingError::InvalidValue));
         assert_eq!(integer.check("2.5"), Err(SettingError::InvalidValue));
+        assert_eq!(integer.check(""), Err(SettingError::InvalidValue));
+
+        let optional = H264_CRF;
+        assert_eq!(optional.check(" ").as_deref(), Ok(""));
+        assert_eq!(optional.check("0").as_deref(), Ok("0"));
+        assert_eq!(optional.check("051").as_deref(), Ok("51"));
+        assert_eq!(optional.check("52"), Err(SettingError::InvalidValue));
+        assert_eq!(optional.check("-1"), Err(SettingError::InvalidValue));
+        assert_eq!(optional.check("auto"), Err(SettingError::InvalidValue));
 
         let boolean = SettingDefinition {
             kind: SettingKind::Boolean,
@@ -602,7 +854,6 @@ mod tests {
 
         let refused = update_settings(
             &repository,
-            SettingScope::Server,
             &[
                 update(H264_PRESET.key, Some("slow")),
                 update("transcoder.h265.preset", Some("slow")),
@@ -628,15 +879,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            value_of(&repository, SettingScope::Server, &H264_PRESET)
-                .await
-                .unwrap(),
+            value_of(&repository, &H264_PRESET).await.unwrap(),
             "veryfast"
         );
 
         let applied = update_settings(
             &repository,
-            SettingScope::Server,
             &[update(H264_PRESET.key, Some(" slow"))],
             owner,
             200,
@@ -649,21 +897,13 @@ mod tests {
         let stored = applied[0].stored.as_ref().unwrap();
         assert_eq!((stored.updated_at, stored.updated_by), (200, Some(owner)));
 
-        let reset = update_settings(
-            &repository,
-            SettingScope::Server,
-            &[update(H264_PRESET.key, None)],
-            owner,
-            300,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let reset = update_settings(&repository, &[update(H264_PRESET.key, None)], owner, 300)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(reset[0].stored, None);
         assert_eq!(
-            value_of(&repository, SettingScope::Server, &H264_PRESET)
-                .await
-                .unwrap(),
+            value_of(&repository, &H264_PRESET).await.unwrap(),
             "veryfast"
         );
     }
@@ -678,25 +918,130 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            keys(
-                settings(&repository, SettingScope::Server, Some("transcoder"))
-                    .await
-                    .unwrap()
-            ),
-            [H264_PRESET.key]
+            keys(settings(&repository, Some("transcoder")).await.unwrap()),
+            [H264_CRF.key, H264_PRESET.key]
         );
-        assert!(
-            settings(&repository, SettingScope::Server, Some("transcode"))
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(settings(&repository, Some("transcode"))
+            .await
+            .unwrap()
+            .is_empty());
         assert_eq!(
-            settings(&repository, SettingScope::Server, None)
-                .await
-                .unwrap()
-                .len(),
+            settings(&repository, None).await.unwrap().len(),
             DEFINITIONS.len()
         );
+    }
+
+    #[tokio::test]
+    async fn a_library_follows_the_server_until_it_holds_a_value_of_its_own() {
+        let repository = InMemorySettings::default();
+        let owner = UserId::new(1);
+        let (films, series) = (SectionId::new(1), SectionId::new(2));
+        let deep = |section| {
+            let repository = &repository;
+            async move {
+                library_settings(repository, section, Some(DEEP_ANALYSIS.key))
+                    .await
+                    .unwrap()
+                    .remove(0)
+                    .value()
+            }
+        };
+        assert_eq!(deep(films).await, "true");
+
+        update_settings(
+            &repository,
+            &[update(DEEP_ANALYSIS.key, Some("false"))],
+            owner,
+            10,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let changed = update_library_settings(
+            &repository,
+            series,
+            &[update(DEEP_ANALYSIS.key, Some("true"))],
+            owner,
+            20,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(changed[0].value(), "true");
+        assert_eq!(changed[0].server.value(), "false");
+        assert_eq!(
+            (deep(films).await, deep(series).await),
+            ("false".to_owned(), "true".to_owned())
+        );
+        assert_eq!(
+            value_of(&repository, &DEEP_ANALYSIS).await.unwrap(),
+            "false",
+            "the server's own value is unchanged"
+        );
+
+        let deep_analysis = switches(&repository, &[&DEEP_ANALYSIS, &SUBTITLE_EXTRACTION])
+            .await
+            .unwrap();
+        assert!(!deep_analysis[0].is_on(films));
+        assert!(deep_analysis[0].is_on(series));
+        assert!(deep_analysis[1].is_on(films) && deep_analysis[1].is_on(series));
+
+        update_library_settings(
+            &repository,
+            series,
+            &[update(DEEP_ANALYSIS.key, None)],
+            owner,
+            30,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(deep(series).await, "false", "it follows the server again");
+    }
+
+    #[tokio::test]
+    async fn a_library_takes_no_value_of_a_setting_that_is_the_servers_alone() {
+        let repository = InMemorySettings::default();
+        let refused = update_library_settings(
+            &repository,
+            SectionId::new(1),
+            &[
+                update(SUBTITLE_EXTRACTION.key, Some("false")),
+                update(H264_PRESET.key, Some("slow")),
+            ],
+            UserId::new(1),
+            10,
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(
+            refused,
+            [Rejected {
+                index: 1,
+                error: SettingError::ServerOnly
+            }]
+        );
+        assert_eq!(
+            library_settings(&repository, SectionId::new(1), None)
+                .await
+                .unwrap()
+                .iter()
+                .map(|setting| setting.server.definition.key)
+                .collect::<Vec<_>>(),
+            [
+                DEEP_ANALYSIS.key,
+                PREVIEW_THUMBNAILS.key,
+                SUBTITLE_EXTRACTION.key,
+                DETECT_CREDITS.key,
+                DETECT_INTROS.key
+            ],
+            "nothing was kept, and only per-library settings are listed"
+        );
+        assert!(library_settings(&repository, SectionId::new(1), None)
+            .await
+            .unwrap()
+            .iter()
+            .all(|setting| setting.stored.is_none()));
     }
 }

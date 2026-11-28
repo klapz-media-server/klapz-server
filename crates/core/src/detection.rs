@@ -1,7 +1,7 @@
 //! Finding intros and credits: where a player's "Skip intro" and "Skip credits" lead.
 //!
 //! The reference finds a season's intros by comparing the sound of its episodes, and credits by
-//! looking at frames (`docs/scanner/analysis.md`, §6 and §7). Here intros are found its way,
+//! looking at frames (`docs/plex/scanner/analysis.md`, §6 and §7). Here intros are found its way,
 //! from the Chromaprint fingerprints its own Fingerprinter computes, and credits from how the
 //! end of a file looks, measured by ffmpeg, joined for an episode by the sound its season's
 //! endings share. Every read is ffmpeg-plex's, run as a child of the server by the
@@ -15,8 +15,8 @@
 //! own. What has been looked at is recorded per item and kind, a result "none found" included,
 //! so that nothing is read twice. A marker set by hand, or imported from the reference, is the
 //! work's own: it is never replaced, and its item is not looked at again. Detection runs in the
-//! background as the analysis does, after it, while the server's and the library's settings
-//! allow it, reading them at every round.
+//! background as the analysis does, after it, while each library's settings (its own, else the
+//! server's) allow it, reading them at every round.
 
 pub mod chapters;
 mod credits;
@@ -37,7 +37,7 @@ use crate::library::{LibraryError, LibraryRepository, SectionKind};
 use crate::now_epoch;
 use crate::page::{Window, MAX_ITEMS};
 use crate::scan::{AnalyzeError, MediaAnalyzer};
-use crate::settings::{self, SettingScope, SettingsError, SettingsRepository};
+use crate::settings::{self, SettingDefinition, SettingsError, SettingsRepository};
 
 pub use chapters::TitledChapter;
 
@@ -75,6 +75,14 @@ impl DetectionKind {
         match self {
             Self::Intros => matches!(library, SectionKind::Show),
             Self::Credits => matches!(library, SectionKind::Movie | SectionKind::Show),
+        }
+    }
+
+    /// The per-library setting that turns its detection on and off.
+    pub const fn setting(self) -> &'static SettingDefinition {
+        match self {
+            Self::Intros => &settings::DETECT_INTROS,
+            Self::Credits => &settings::DETECT_CREDITS,
         }
     }
 }
@@ -198,8 +206,8 @@ pub trait DetectionRepository: Send + Sync + std::fmt::Debug {
     ) -> Result<bool, DetectionError>;
 }
 
-/// Whether `kind` is found in a library: the server's setting and the library's are both on,
-/// and the library holds that kind of thing.
+/// Whether `kind` is found in a library: its setting is on there (the library's own value,
+/// else the server's), and the library holds that kind of thing.
 ///
 /// # Errors
 ///
@@ -210,16 +218,11 @@ pub async fn is_enabled(
     library: SectionKind,
     kind: DetectionKind,
 ) -> Result<bool, SettingsError> {
-    let (server, own) = match kind {
-        DetectionKind::Intros => (&settings::DETECT_INTROS, &settings::LIBRARY_DETECTS_INTROS),
-        DetectionKind::Credits => (
-            &settings::DETECT_CREDITS,
-            &settings::LIBRARY_DETECTS_CREDITS,
-        ),
-    };
-    Ok(kind.applies_to(library)
-        && settings::is_on(settings, SettingScope::Server, server).await?
-        && settings::is_on(settings, SettingScope::Library(section), own).await?)
+    if !kind.applies_to(library) {
+        return Ok(false);
+    }
+    let switches = settings::switches(settings, &[kind.setting()]).await?;
+    Ok(switches.iter().all(|switch| switch.is_on(section)))
 }
 
 /// Finds intros and credits in the background; one per server, cheap to clone.
@@ -384,14 +387,10 @@ impl BackgroundDetection {
     /// Starts what storage has waiting, as many as the setting allows.
     async fn round(&self) -> Result<(), DetectionError> {
         let settings = self.shared.settings.as_ref();
-        let concurrency: usize = settings::value_of(
-            settings,
-            SettingScope::Server,
-            &settings::DETECTION_CONCURRENCY,
-        )
-        .await?
-        .parse()
-        .unwrap_or(1);
+        let concurrency: usize = settings::value_of(settings, &settings::DETECTION_CONCURRENCY)
+            .await?
+            .parse()
+            .unwrap_or(1);
         let (free, held, busy) = {
             let state = self.shared.lock();
             if state.unavailable.is_some() {
