@@ -45,12 +45,13 @@ enum AccountErrorCode {
 	"""
 	BUILT_IN_ACCOUNT
 	"""
-	The password is right, but the user is not connected through this extension, or its
-	connection is off.
+	The user is not connected through this extension, or its connection is off. For a
+	sign-in, the password was right.
 	"""
 	NOT_CONNECTED
 	"""
-	The extension's clients do not sign in with a password: Plex's are handed a token.
+	The extension's clients do not sign in with a password: Plex's are handed a token,
+	MCP's are signed in through OAuth.
 	"""
 	NO_PASSWORD_SIGN_IN
 	"""
@@ -261,6 +262,56 @@ type AddToPlaylistPayload {
 	Why the request was refused. Empty on success.
 	"""
 	userErrors: [PlaylistUserError!]!
+}
+
+"""
+The caller's answer to a client asking for access, with the authorization request's own
+parameters.
+"""
+input AnswerMcpClientInput {
+	"""
+	Echoed back in the payload, for the client to match the two.
+	"""
+	clientMutationId: String
+	"""
+	The request's `client_id`.
+	"""
+	clientId: String!
+	"""
+	The request's `redirect_uri`.
+	"""
+	redirectUri: String!
+	"""
+	The request's `state`, handed back to the client as it came.
+	"""
+	state: String
+	"""
+	The request's `code_challenge`. Required to approve.
+	"""
+	codeChallenge: String
+	"""
+	The request's `code_challenge_method`: `S256`, the one accepted.
+	"""
+	codeChallengeMethod: String
+}
+
+"""
+Where the caller's browser goes next.
+"""
+type AnswerMcpClientPayload {
+	"""
+	The value the input carried.
+	"""
+	clientMutationId: String
+	"""
+	The client's redirect URI with the code, or with the refusal: what to open. Null when
+	nothing may be sent to it.
+	"""
+	redirectTo: String
+	"""
+	Why nothing may be sent. Empty when something is.
+	"""
+	userErrors: [McpAuthorizationError!]!
 }
 
 type AudioAnalysis {
@@ -2046,6 +2097,66 @@ type EpisodeEdge {
 	cursor: String!
 }
 
+"""
+A token request, as the token endpoint receives it.
+"""
+input ExchangeMcpTokenInput {
+	"""
+	Echoed back in the payload, for the client to match the two.
+	"""
+	clientMutationId: String
+	"""
+	How the client asks.
+	"""
+	grantType: McpGrantType!
+	"""
+	The client's identifier, as `registerMcpClient` gave it.
+	"""
+	clientId: String!
+	"""
+	For a code: the code.
+	"""
+	code: String
+	"""
+	For a code: the verifier of the challenge the approval was asked with.
+	"""
+	codeVerifier: String
+	"""
+	For a code: the redirect URI the approval was asked with.
+	"""
+	redirectUri: String
+	"""
+	For a refresh: the refresh token.
+	"""
+	refreshToken: String
+}
+
+"""
+What `exchangeMcpToken` did. Either the tokens or `error`.
+"""
+type ExchangeMcpTokenPayload {
+	"""
+	The value the input carried.
+	"""
+	clientMutationId: String
+	"""
+	What `/mcp` takes as `Authorization: Bearer`, good for `expiresIn` seconds.
+	"""
+	accessToken: String
+	"""
+	What buys the next pair, once: it is replaced by every exchange.
+	"""
+	refreshToken: String
+	"""
+	How long the access token is good, in seconds.
+	"""
+	expiresIn: Int
+	"""
+	Why no token was given.
+	"""
+	error: McpTokenErrorCode
+}
+
 type ExtensionCredentials {
 	"""
 	The connection made.
@@ -2151,6 +2262,11 @@ enum ExtensionType {
 	The Jellyfin server API.
 	"""
 	JELLYFIN
+	"""
+	The Model Context Protocol, at `/mcp`: an assistant's client reading the schema and
+	running queries and mutations as the user, signed in through OAuth.
+	"""
+	MCP
 }
 
 type ExternalId {
@@ -4337,6 +4453,89 @@ input MatchItemInput {
 	providerId: String
 }
 
+"""
+A problem with what was asked.
+"""
+type McpAuthorizationError {
+	"""
+	The input field at fault, as a path from the input's root.
+	"""
+	field: [String!]!
+	"""
+	What went wrong, for a person.
+	"""
+	message: String!
+	"""
+	What went wrong, for a program.
+	"""
+	code: McpAuthorizationErrorCode!
+}
+
+"""
+Why an MCP client's registration or approval was refused.
+"""
+enum McpAuthorizationErrorCode {
+	"""
+	No client has this `clientId`, or it registered no such redirect URI. Nothing may be
+	sent to that address.
+	"""
+	INVALID_CLIENT
+	"""
+	A redirect URI is neither https nor on the loopback, or holds a fragment.
+	"""
+	INVALID_REDIRECT_URI
+	"""
+	A client registers 1 to 8 redirect URIs.
+	"""
+	REDIRECT_URI_COUNT
+	"""
+	PKCE is required, with `S256` and a challenge of 43 base64url characters.
+	"""
+	INVALID_CHALLENGE
+}
+
+type McpClient {
+	"""
+	The name the client registered under. Chosen by the client: show it beside
+	`redirectHost`, which says where the approval goes.
+	"""
+	name: String!
+	"""
+	The host the approval is sent back to: `claude.ai`, or `localhost` for an application
+	of this machine.
+	"""
+	redirectHost: String!
+}
+
+"""
+How a client asks for tokens.
+"""
+enum McpGrantType {
+	"""
+	A code from an approval, with its PKCE verifier.
+	"""
+	AUTHORIZATION_CODE
+	"""
+	A refresh token, which is replaced.
+	"""
+	REFRESH_TOKEN
+}
+
+"""
+Why a token request was refused, as RFC 6749 names it.
+"""
+enum McpTokenErrorCode {
+	"""
+	A parameter is missing.
+	"""
+	INVALID_REQUEST
+	"""
+	The code or refresh token is unknown, used, expired, revoked or another client's, or
+	the verifier does not answer the challenge.
+	"""
+	INVALID_GRANT
+}
+
 type MediaFile implements Node {
 	"""
 	Globally unique, opaque identifier. Playback and download endpoints take it too.
@@ -5527,8 +5726,9 @@ type Mutation {
 	"""
 	Connects a user through an extension, or switches its connection back on, keeping the
 	identifier clients recognize. No token comes of it: Plex's clients present the one
-	plex.tv hands them once the user paired, Jellyfin's sign in with the user's password.
-	For the server's owners; through Jellyfin, for the user itself too.
+	plex.tv hands them once the user paired, Jellyfin's sign in with the user's password,
+	MCP's through OAuth, which connects the user approving one. For the server's owners;
+	through Jellyfin and MCP, for the user itself too.
 	"""
 	connectExtension(
 		"""
@@ -5656,6 +5856,48 @@ type Mutation {
 		"""
 		input: ExtensionSignInInput!
 	): ExtensionSignInPayload!
+	"""
+	Registers an MCP client for OAuth (RFC 7591), what `/oauth/register` binds onto. Stores
+	nothing: the identifier carries the registration. Open to anyone.
+	"""
+	registerMcpClient(
+		"""
+		The client's name and redirect URIs.
+		"""
+		input: RegisterMcpClientInput!
+	): RegisterMcpClientPayload!
+	"""
+	Approves an MCP client's OAuth request for the caller, switching the caller's MCP
+	connection on: answers where to send the browser, the client's redirect URI with a code
+	good once for a minute. PKCE with `S256` is required.
+	"""
+	approveMcpClient(
+		"""
+		The authorization request's parameters.
+		"""
+		input: AnswerMcpClientInput!
+	): AnswerMcpClientPayload!
+	"""
+	Declines an MCP client's OAuth request: answers where to send the browser, the
+	client's redirect URI with `access_denied`.
+	"""
+	declineMcpClient(
+		"""
+		The authorization request's parameters.
+		"""
+		input: AnswerMcpClientInput!
+	): AnswerMcpClientPayload!
+	"""
+	Exchanges an approval's code, or a refresh token, for an access token to `/mcp` and the
+	next refresh token: what `/oauth/token` binds onto. Every exchange replaces the refresh
+	token, and one presented again after being replaced revokes its grant. Open to anyone.
+	"""
+	exchangeMcpToken(
+		"""
+		The token request.
+		"""
+		input: ExchangeMcpTokenInput!
+	): ExchangeMcpTokenPayload!
 	"""
 	Signs a device out of an extension: its token opens nothing more. Only the caller's own
 	devices; whether the token was one.
@@ -7273,6 +7515,21 @@ type Query {
 		offset: Int
 	): CollectionConnection!
 	"""
+	The MCP client an OAuth authorization request names, as its approval page shows it.
+	Null when no client has this identifier or registered this redirect URI: the request
+	must then be refused without sending anything there. Open to anyone.
+	"""
+	mcpClient(
+		"""
+		The request's `client_id`.
+		"""
+		clientId: String!,
+		"""
+		The request's `redirect_uri`.
+		"""
+		redirectUri: String!
+	): McpClient
+	"""
 	Who is asking: a user, or no one.
 	"""
 	viewer: Viewer!
@@ -7627,6 +7884,52 @@ type RecentlyAddedEdge {
 	A cursor for use in pagination
 	"""
 	cursor: String!
+}
+
+"""
+A client registering itself (RFC 7591).
+"""
+input RegisterMcpClientInput {
+	"""
+	Echoed back in the payload, for the client to match the two.
+	"""
+	clientMutationId: String
+	"""
+	What the client calls itself, cut to 64 characters. Left out, `MCP client`.
+	"""
+	clientName: String
+	"""
+	Where codes may be sent: 1 to 8 https addresses, or http ones on the loopback, whose
+	port is then the client's to choose at each sign-in.
+	"""
+	redirectUris: [String!]!
+}
+
+"""
+What `registerMcpClient` did.
+"""
+type RegisterMcpClientPayload {
+	"""
+	The value the input carried.
+	"""
+	clientMutationId: String
+	"""
+	The client's identifier, which carries its registration: nothing is stored. Null when
+	it was refused.
+	"""
+	clientId: String
+	"""
+	The name registered, as cut.
+	"""
+	clientName: String
+	"""
+	The redirect URIs registered.
+	"""
+	redirectUris: [String!]!
+	"""
+	Why it was refused. Empty when it was not.
+	"""
+	userErrors: [McpAuthorizationError!]!
 }
 
 """
@@ -10880,8 +11183,9 @@ type UserExtension {
 	"""
 	account: AccountLink
 	"""
-	The devices signed in through this connection with the user's password, each holding a
-	token of its own: Jellyfin's clients. The latest sign-in first; empty for Plex.
+	The devices holding a token of their own on this connection: Jellyfin's clients signed
+	in with the user's password, the MCP clients the user approved (`deviceName` the
+	client's, `client` the host it was sent back to). The latest first; empty for Plex.
 	"""
 	devices: [ExtensionDevice!]!
 }

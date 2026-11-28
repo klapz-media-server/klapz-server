@@ -82,6 +82,18 @@ without them saying so.
   the server's authentication takes Jellyfin tokens and nothing else. Jellyfin ids are a wire
   encoding of global ids (`api-jellyfin::id`). What it measured and where it differs is in
   `docs/jellyfin/spec-gaps.md`.
+- **MCP is a third adapter, `api-mcp`, held to the same rule.** Mounted at `/mcp`, its
+  protocol is rmcp's (the official SDK, Streamable HTTP served statelessly with JSON answers,
+  any browser `Origin` refused), the repo owner's decision not to hand-roll it. It hands an
+  assistant the schema itself in three tools: `introspect_schema` (the roots' fields in brief,
+  or one type's or one `Type.field`'s SDL, cut once from the schema's own SDL and kept),
+  `execute_query` (`readOnlyHint`; a document holding any mutation is refused before it runs)
+  and `execute_mutation` (`destructiveHint`, so that the client asks first). Both run the
+  document on the schema in process as the token's user, never over the network, with
+  variables apart, the schema's validation before anything runs, and an answer over
+  `MAX_RESULT_BYTES` (100 kB) refused rather than cut. **A release build refuses
+  introspection on `/graphql`**, the repo owner's decision: the schema is read through MCP
+  (and `docs/schema.graphql`), whose catalog does not depend on introspection.
 - **Layers: `db` → `core` → `api` (GraphQL) → `api-plex` (adapter).** Dependency direction makes
   it compiler-enforced: `core` declares the storage ports and knows nothing of HTTP or GraphQL,
   `db` implements them, `api` depends only on `core`, and `api-plex` depends on `api` — never on
@@ -373,6 +385,27 @@ without them saying so.
   one, whose failures count with `signIn`'s. Plex's clients do not sign in with a password (`NO_PASSWORD_SIGN_IN`). Every Jellyfin
   user sees one server id, derived from the machine identifier, and none is an administrator to
   Jellyfin's clients.
+- **MCP signs in through OAuth 2.1, served by klapz itself**, the repo owner's decision, so
+  that Claude on the web connects: `core::oauth`, on the official API as `registerMcpClient`,
+  `mcpClient`, `approveMcpClient`, `declineMcpClient` and `exchangeMcpToken`, which
+  `api-mcp::oauth` binds. `/mcp` answers `401` naming its protected resource metadata
+  (RFC 9728); the authorization server metadata (RFC 8414) names `/oauth/register` (RFC 7591:
+  public clients only, https or loopback redirect URIs, and a `client_id` that is the
+  registration signed with the session key, so nothing is stored), `/oauth/authorize`, which
+  sends the browser to the web client's approval page at `/web/oauth/authorize` (signing in
+  first, then asking), and `/oauth/token`. PKCE with S256 is required, a code is good once for
+  a minute (kept in memory), redirects match exactly but for a loopback port. The addresses
+  are the request's own, `https` when a proxy says so with `X-Forwarded-Proto`. An approval
+  switches the user's `mcp` connection on and opens a grant, a device of that connection
+  (`deviceName` the client's, `client` its redirect host), whose token is the digest of a
+  refresh token bound to its client (migration `m0049`): every exchange replaces it, one
+  presented after being replaced forgets the grant, one unspent for 90 days expires. Access
+  tokens are JWTs of an hour signed with the session key, naming the user and the grant, which
+  must still stand at each request. `/mcp` takes them alone, as `Authorization: Bearer`:
+  neither a session nor a Plex token opens it, and an MCP token opens nothing else. Revoking is
+  `forgetExtensionDevice`; switching the connection off revokes every grant. Without
+  `KLAPZ_SESSION_SECRET`, a restart ends access tokens and registrations not yet approved, and
+  clients refresh, the grants standing; without `/web`, nobody can approve.
 - **A user pairs its own server.** `pairExtension`, `moveExtension` and `unpairExtension` are
   open to owners and to the user they name, so a client can offer pairing in the user's own
   settings; switching a Plex connection on and off (`connectExtension`, `disableExtension`) stays

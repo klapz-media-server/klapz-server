@@ -941,3 +941,128 @@ async fn devices_are_listed_latest_sign_in_first_and_forgotten_one_by_one() {
         .unwrap()
         .is_some());
 }
+
+#[tokio::test]
+async fn an_oauth_grant_rotates_its_refresh_token_and_a_spent_one_forgets_it() {
+    use klapz_core::access::Rotation;
+    let repository = repository().await;
+    let user = repository
+        .create_user(active("a@example.org"), NOW)
+        .await
+        .unwrap()
+        .id;
+    repository
+        .connect_extension(user, Extension::Mcp, "mcp", NOW)
+        .await
+        .unwrap();
+    let client = token_digest("client");
+    repository
+        .open_grant(
+            user,
+            Extension::Mcp,
+            &device("g1"),
+            &client,
+            &token_digest("r1"),
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repository
+            .device_grant(Extension::Mcp, user, "g1")
+            .await
+            .unwrap()
+            .map(|grant| grant.user.id),
+        Some(user)
+    );
+
+    let rotate = |presented: &'static str, replacement: &'static str, client: String| {
+        let repository = &repository;
+        async move {
+            repository
+                .rotate_grant(
+                    Extension::Mcp,
+                    &client,
+                    &token_digest(presented),
+                    &token_digest(replacement),
+                    NOW,
+                    NOW + 10,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    // Another client's token is not this one's.
+    assert_eq!(
+        rotate("r1", "x", token_digest("other")).await,
+        Rotation::Unknown
+    );
+    assert_eq!(
+        rotate("r1", "r2", client.clone()).await,
+        Rotation::Rotated {
+            user,
+            grant: "g1".to_owned()
+        }
+    );
+    assert_eq!(
+        rotate("r2", "r3", client.clone()).await,
+        Rotation::Rotated {
+            user,
+            grant: "g1".to_owned()
+        }
+    );
+    // r2 was spent: presented again, the grant goes.
+    assert_eq!(rotate("r2", "r4", client.clone()).await, Rotation::Reused);
+    assert_eq!(rotate("r3", "r5", client).await, Rotation::Unknown);
+    assert!(repository
+        .device_grant(Extension::Mcp, user, "g1")
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn an_oauth_refresh_token_unspent_too_long_is_forgotten() {
+    use klapz_core::access::Rotation;
+    let repository = repository().await;
+    let user = repository
+        .create_user(active("a@example.org"), NOW)
+        .await
+        .unwrap()
+        .id;
+    repository
+        .connect_extension(user, Extension::Mcp, "mcp", NOW)
+        .await
+        .unwrap();
+    let client = token_digest("client");
+    repository
+        .open_grant(
+            user,
+            Extension::Mcp,
+            &device("g1"),
+            &client,
+            &token_digest("r1"),
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repository
+            .rotate_grant(
+                Extension::Mcp,
+                &client,
+                &token_digest("r1"),
+                &token_digest("r2"),
+                NOW + 1,
+                NOW + 2
+            )
+            .await
+            .unwrap(),
+        Rotation::Unknown
+    );
+    assert!(repository
+        .devices(user, Extension::Mcp)
+        .await
+        .unwrap()
+        .is_empty());
+}
