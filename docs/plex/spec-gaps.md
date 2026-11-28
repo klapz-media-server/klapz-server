@@ -1,11 +1,13 @@
-# Spec gaps
+# Plex: spec gaps and deliberate divergences
 
-Where `docs/openapi.json` and the reference server (1.43.5.11029) disagree. Every entry here
+The Plex surface only (`crates/api-plex`). Where `docs/plex/openapi.json` and the reference Plex Media
+Server (1.43.5.11029) disagree, and where klapz deliberately answers otherwise. The Jellyfin
+surface has its own file, `docs/jellyfin/spec-gaps.md`. Every entry here
 was verified by hand against `127.0.0.1:32400`, not inferred from the automated probe.
 
 The spec is treated as authoritative for request shapes; this file records the exceptions. When
 an operation 404s under the automated probe, the first assumption is a wrong path parameter, not
-a missing route — see the caveat in `docs/endpoint-probe.md`.
+a missing route — see the caveat in `docs/plex/endpoint-probe.md`.
 
 ## Missing from the spec
 
@@ -104,7 +106,7 @@ on a lookup and are not imported.
 | Attribute | Rule |
 | --- | --- |
 | `language` | ICU's display name of the stored tag in the client's language: standard name, region by its short name (`Anglais (R.-U.)`, `Englisch (UK)`), region dropped when it is the language's likely one (`fr-FR` and `pt-BR` read `Français`, `Portugais`), first letter capitalised where the locale's menus capitalise (`Anglais`, but `English`, and an unknown `qad` reads `Qad` in French only). Identical on 2,516 tracks × 3 languages. `mis` and `und` are the exceptions, `Uncoded language` and `Undetermined language` in every language. With no `X-Plex-Language`, each language is named in itself, by its own locale's rules: `日本語`, `Français (Canada)`, `English (UK)`, `Español (Latinoamérica)`, `Русский` but `norsk bokmål`; one with no locale of its own in the reference's system locale, French (`zxx` `Sans contenu linguistique`, `qaa` `Qaa`). The rest of a label stays English: `Français Forced`. Identical on 38 files. |
-| `languageTag`, `languageCode` | The stored tag unchanged; its ISO 639-2/T code (`fra`, `deu`, `ron`), empty for a private-use code. |
+| `languageTag`, `languageCode` | The stored tag unchanged; its ISO 639-2/T code (`fra`, `deu`, `ron`), empty for a private-use code. Ours stores the canonical tag (`core::language::LanguageTag`), so a tag the reference kept in another spelling is published canonically: `eng` and `fra` as `en` and `fr`, `fr_FR` as `fr-FR`, `french` as `fr` (then named `Français`, where the reference shows `french`); a word naming no language (`unknown`, 9 tracks of the reference library) is no language. The reference's own scan already writes `fre` as `fr`. |
 | `Media.audioProfile`, `videoProfile` | The profile of the audio track the version's codec and channel count describe — the first matching both, else the default, else the first (243,112 of 243,159) — and of the first video track. Repeated on the part. |
 | `Media.audioCodec` | `dca-ma` for DTS-HD Master Audio; no other pair is composed, not `dca` with `hra` or `es`. |
 | Video `displayTitle` | A resolution word from both dimensions, not `videoResolution`'s ladder (960×720 is `720`, there is no `576`): `4K`, `1080`, `720`, `480` with `p` or `i`, else `SD`; then `HDR10`, `HDR10+`, `HLG`, `DoVi/` in front of the base layer's, or `DoVi` alone. |
@@ -118,6 +120,7 @@ Where ours differ, all measured:
   the provider from the `at:` keys; we import none of them and write `Externe`. A sidecar
   subtitle also carries `key` and `file` there, and no `index`; so does ours (see *Subtitle
   files*).
+- **A tag stored in another spelling**, `eng` (4,803 tracks of the reference library), `fra`, `french`, is published canonically (`en`, `fr`): see `languageTag` above.
 - **`zh-Hant`** reads `Chinois (Taïwan)`: ICU completes a script into its likely region, which
   the tables here do not carry.
 - **XML writes `frameRate="25.0"`** where the reference writes `25.000`, the stored text: the
@@ -330,7 +333,7 @@ Where ours differ:
 `/status/sessions/history/all`, `/status/sessions/history/{historyId}` and its `DELETE`,
 measured on the reference's test libraries 27 and 28 by playing, marking and deleting, each
 step read back (its rows in `metadata_item_views`, with a `view_type` column
-`docs/plex-db-schema.md` predates):
+`docs/plex/db-schema.md` predates):
 
 - **An entry is a viewing counted, and nothing else.** A timeline crossing 90% writes one
   (`viewType` 0), and the reports after it in the same playback none; `/:/scrobble` writes one
@@ -1004,7 +1007,7 @@ noise is drawn from a fixed seed, so an image is the same on every request.
 ### A file listed before it is read
 
 A scan lists what it finds from names, sizes and times, and reads each file afterwards
-(`docs/scanner/analysis.md`, §1), every file's headers in a few minutes, its packets over hours.
+(`docs/plex/scanner/analysis.md`, §1), every file's headers in a few minutes, its packets over hours.
 Until its headers are read, a file is published as one whose analysis failed is: `Media` without
 `duration`, `bitrate`, `container`, codecs, resolution or profiles (absent, never `0`), its `Part`
 with `file` and `size` and no `Stream` but its sidecars; on the official API
@@ -1564,6 +1567,47 @@ An item's chapters, which the spec mentions only as `includeChapters` on
 chapter of that title — eight chapters of one film all `id="76"`, the untitled tag. Ours is the
 chapter's own number, which `filter` repeats; `Chapter` is a node on the official API. The
 image address is published as imported and answers `501`: no chapter image is stored here.
+
+### A series' theme music
+
+**Where the reference finds one.** Two agents, read in its plug-ins and its database. Its
+`LocalMedia` agent (`localmedia.py`, `findAssets`) looks for `theme-?[0-9]?.mp3`
+(`config.AUDIO_EXTS` is `['mp3']`, matched without case) in each episode's directory, the one
+above it and the one above that (`FindUniqueSubdirs`), sorted by stem, and copies what it finds
+into the series' metadata bundle (`Core.storage.load`, `Proxy.Media(data)`), the first one first.
+Its series agent names the theme Plex's service keeps for the series' TVDB id,
+`https://tvthemes.plexapp.com/{tvdb}.mp3` (`docs/plex/scanner/matching.md`, the record's `theme`),
+downloaded into the bundle's `themes/` kind as `tv.plex.agents.series_{sha1(url)}`; the item
+keeps `user_music_url = metadata://themes/…`, set on 2,271 of the reference's 4,003 series and on
+no film, season or episode. The service answers `audio/mpeg`, and `404` (`NoSuchKey`, typed
+`text/html`) for a series it has no theme for.
+
+**What it publishes.** `theme="/library/metadata/{series}/theme/{changed at}"` on the series,
+after `art`; `parentTheme` on a season, after `parentThumb`; `grandparentTheme` on an episode,
+after `grandparentArt`; and on the containers of a series' `/children` and `/allLeaves`
+`theme`, below a season `grandparentTheme` and `theme` both, each the series' address. Measured on
+captures of the reference's libraries (`theme` 1 of 41 items in `docs/plex/wire-format.md`,
+`grandparentTheme` 15 of 41).
+
+**What we do.** The same two sources, at matching (after a scan, `klapz-server match`,
+`/refresh`, `/match`): a local theme first, else the service's when the series' record has a
+TVDB id (its own, matched on TVDB, or an external id), both copied into the artwork store
+(`themes/ab/{sha256}.{ext}`; the service's by its address, a local one by its content) and
+published as `Show.theme` on the official API, served at `/artwork/themes/…` and at the item's
+`theme` address, with `Range`. Where we differ, each the repo owner's decision or a consequence
+of a settled one:
+
+- A local theme may also be `m4a`, `aac`, `flac`, `ogg`, `oga`, `opus` or `wav`, the formats
+  browsers play. Its type comes from its extension: nothing reads its content.
+- The library's root is never searched: a `theme.mp3` there is no one series', where the
+  reference's grandparent directory of a root-level episode is the root itself.
+- One theme per series, the first; the reference keeps every local one and the service's,
+  and serves the first.
+- A theme the service could not be asked for (network, another status) keeps the one the
+  series had; one it answers `404` for is forgotten with it, as is a local one gone. `/unmatch`
+  forgets the service's and keeps a local one.
+- Imported series keep no theme: the bundles are not imported. A refresh gives them theirs.
+- There is no lock on the theme, and Plex's routes to set or delete one stay `501`.
 
 ### Extras: trailers, deleted scenes, featurettes
 
@@ -3033,7 +3077,7 @@ client turns out to depend on the exact sequence.
 
 The spec's `MediaContainer` schema declares four properties with `additionalProperties: true`, so
 it describes almost nothing about responses. The authoritative per-field type map is
-`docs/wire-format.md`, generated from live captures. Notable findings recorded there:
+`docs/plex/wire-format.md`, generated from live captures. Notable findings recorded there:
 
 - JSON scalar types are per-field: `ratingKey` is a string, `Media.id` is a number.
 - Booleans are inconsistent in JSON: `allowSync` is `true`, `hasPremiumPrimaryExtra` is `"1"`.
