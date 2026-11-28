@@ -1,7 +1,8 @@
 //! HDR to SDR: when an encode tone-maps its picture, and the filters that do it.
 //!
 //! The bundled ffmpeg's `tonemap` is Plex's: it reads P010 in PQ itself and writes BT.709 NV12,
-//! with no linear-light step before it, and refuses float input and any transfer but PQ. HLG
+//! with no linear-light step before it, and refuses float input and any transfer but PQ.
+//! Upstream's takes linear float only, so another ffmpeg tone-maps nothing here. HLG
 //! is brought to PQ first by `zscale`, which only builds with zimg carry: without it, HLG has
 //! no software path and goes as it is. The filters run in software after scaling; a hardware
 //! path (`tonemap_cuda`, `tonemap_opencl`) belongs beside [`ToneMap::filters`] once the
@@ -118,38 +119,51 @@ impl Default for ToneMapping {
 /// The filters this transcoder's ffmpeg was built with that tone mapping depends on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ToneMapFilters {
+    /// Plex's `tonemap`, which reads P010 in PQ: the one the chain is written for.
+    pub plex_tonemap: bool,
     pub zscale: bool,
 }
 
 impl ToneMapFilters {
-    /// From `ffmpeg -filters`: a line per filter, its flags then its name.
+    /// From `ffmpeg -filters`, a line per filter, its flags then its name; and from
+    /// `ffmpeg -h filter=tonemap`, whose curves tell Plex's apart: it alone offers `bt2390`.
     #[must_use]
-    pub fn listed(listing: &str) -> Self {
-        let has = |name: &str| {
+    pub fn read(listing: &str, tonemap_help: &str) -> Self {
+        let listed = |name: &str| {
             listing
                 .lines()
                 .any(|line| line.split_whitespace().nth(1) == Some(name))
         };
+        let plex_tonemap = tonemap_help
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some("bt2390"));
         Self {
-            zscale: has("zscale"),
+            plex_tonemap: listed("tonemap") && plex_tonemap,
+            zscale: listed("zscale"),
         }
     }
 
-    /// What `binary` lists. One that cannot be run lists nothing: its streams fail on their
-    /// own, and tone mapping is no reason to refuse them sooner.
+    /// What `binary` has. One that cannot be run has nothing: its streams fail on their own,
+    /// and tone mapping is no reason to refuse them sooner.
     pub(crate) async fn of(binary: &std::path::Path) -> Self {
-        match Command::new(binary)
-            .args(["-hide_banner", "-filters"])
-            .kill_on_drop(true)
-            .output()
-            .await
-        {
-            Ok(output) => Self::listed(&String::from_utf8_lossy(&output.stdout)),
-            Err(error) => {
-                tracing::warn!(%error, "could not list the transcoder's filters");
-                Self::default()
+        let output = |args: &'static [&'static str]| async move {
+            match Command::new(binary)
+                .args(args)
+                .kill_on_drop(true)
+                .output()
+                .await
+            {
+                Ok(output) => String::from_utf8_lossy(&output.stdout).into_owned(),
+                Err(error) => {
+                    tracing::warn!(%error, "could not list the transcoder's filters");
+                    String::new()
+                }
             }
-        }
+        };
+        Self::read(
+            &output(&["-hide_banner", "-filters"]).await,
+            &output(&["-hide_banner", "-h", "filter=tonemap"]).await,
+        )
     }
 }
 
@@ -183,8 +197,11 @@ pub fn decide(
     let Some(mapping) = mapping else {
         return ToneMapDecision::AsIs;
     };
-    if player_hdr {
+    if player_hdr || source == DynamicRange::Sdr {
         return ToneMapDecision::AsIs;
+    }
+    if !filters.plex_tonemap {
+        return ToneMapDecision::Unsupported;
     }
     match source {
         DynamicRange::Sdr => ToneMapDecision::AsIs,
@@ -239,12 +256,19 @@ impl ToneMap {
 mod tests {
     use super::*;
 
-    const ALL_FILTERS: ToneMapFilters = ToneMapFilters { zscale: true };
+    const PLEX_TONEMAP: ToneMapFilters = ToneMapFilters {
+        plex_tonemap: true,
+        zscale: false,
+    };
+    const ALL_FILTERS: ToneMapFilters = ToneMapFilters {
+        plex_tonemap: true,
+        zscale: true,
+    };
 
     #[test]
     fn hdr_is_tone_mapped_only_for_a_player_that_displays_sdr() {
         let on = Some(ToneMapping::default());
-        for filters in [ToneMapFilters::default(), ALL_FILTERS] {
+        for filters in [PLEX_TONEMAP, ALL_FILTERS] {
             assert!(matches!(
                 decide(DynamicRange::Pq, false, on, filters),
                 ToneMapDecision::ToSdr(_)
@@ -270,10 +294,31 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_tone_mapped_without_plexs_tonemap() {
+        let on = Some(ToneMapping::default());
+        let stock = ToneMapFilters {
+            plex_tonemap: false,
+            zscale: true,
+        };
+        for source in [DynamicRange::Pq, DynamicRange::Hlg] {
+            assert_eq!(
+                decide(source, false, on, stock),
+                ToneMapDecision::Unsupported
+            );
+            assert_eq!(decide(source, true, on, stock), ToneMapDecision::AsIs);
+            assert_eq!(decide(source, false, None, stock), ToneMapDecision::AsIs);
+        }
+        assert_eq!(
+            decide(DynamicRange::Sdr, false, on, stock),
+            ToneMapDecision::AsIs
+        );
+    }
+
+    #[test]
     fn hlg_needs_zscale() {
         let on = Some(ToneMapping::default());
         assert_eq!(
-            decide(DynamicRange::Hlg, false, on, ToneMapFilters::default()),
+            decide(DynamicRange::Hlg, false, on, PLEX_TONEMAP),
             ToneMapDecision::Unsupported
         );
         let ToneMapDecision::ToSdr(map) = decide(DynamicRange::Hlg, false, on, ALL_FILTERS) else {
@@ -319,14 +364,75 @@ mod tests {
         );
     }
 
+    /// `-h filter=tonemap` of ffmpeg-plex 9.1, and of a stock ffmpeg 8 (gyan.dev, 2025-08-20).
+    const PLEX_TONEMAP_HELP: &str = r"Filter tonemap
+  Conversion to/from different dynamic ranges.
+    slice threading supported
+    Inputs:
+       #0: default (video)
+    Outputs:
+       #0: default (video)
+tonemap AVOptions:
+   tonemap           <int>        ..FV....... tonemap algorithm selection (from 0 to 7) (default bt2390)
+     none            0            ..FV.......
+     linear          1            ..FV.......
+     gamma           2            ..FV.......
+     clip            3            ..FV.......
+     reinhard        4            ..FV.......
+     hable           5            ..FV.......
+     mobius          6            ..FV.......
+     bt2390          7            ..FV.......
+   param             <double>     ..FV....... tonemap parameter (from DBL_MIN to DBL_MAX) (default nan)
+   desat             <double>     ..FV....... desaturation strength (from 0 to DBL_MAX) (default 2)
+   peak              <double>     ..FV....... signal peak override (from 0 to DBL_MAX) (default 0)";
+    const STOCK_TONEMAP_HELP: &str = r"Filter tonemap
+  Conversion to/from different dynamic ranges.
+    slice threading supported
+    Inputs:
+       #0: default (video)
+    Outputs:
+       #0: default (video)
+tonemap AVOptions:
+   tonemap           <int>        ..FV....... tonemap algorithm selection (from 0 to 6) (default none)
+     none            0            ..FV.......
+     linear          1            ..FV.......
+     gamma           2            ..FV.......
+     clip            3            ..FV.......
+     reinhard        4            ..FV.......
+     hable           5            ..FV.......
+     mobius          6            ..FV.......
+   param             <double>     ..FV....... tonemap parameter (from DBL_MIN to DBL_MAX) (default nan)
+   desat             <double>     ..FV....... desaturation strength (from 0 to DBL_MAX) (default 2)
+   peak              <double>     ..FV....... signal peak override (from 0 to DBL_MAX) (default 0)";
+    const LISTING: &str =
+        " .S tonemap           V->V       Conversion to/from different dynamic ranges.
+ .. tonemap_opencl    V->V       Perform HDR to SDR conversion with tonemapping.
+";
+
     #[test]
-    fn filters_are_read_from_the_listing() {
-        let listing =
-            " .S tonemap           V->V       Conversion to/from different dynamic ranges.\n \
-                       .. tonemap_opencl    V->V       Perform HDR to SDR conversion.\n";
-        assert_eq!(ToneMapFilters::listed(listing), ToneMapFilters::default());
-        let with_zscale = format!("{listing} .S zscale            V->V       Apply resizing.\n");
-        assert!(ToneMapFilters::listed(&with_zscale).zscale);
+    fn plexs_tonemap_is_told_apart_by_its_bt2390_curve() {
+        assert_eq!(
+            ToneMapFilters::read(LISTING, PLEX_TONEMAP_HELP),
+            PLEX_TONEMAP
+        );
+        let with_zscale = format!("{LISTING} .S zscale            V->V       Apply resizing.\n");
+        assert_eq!(
+            ToneMapFilters::read(&with_zscale, STOCK_TONEMAP_HELP),
+            ToneMapFilters {
+                plex_tonemap: false,
+                zscale: true,
+            }
+        );
+        assert_eq!(
+            ToneMapFilters::read(&with_zscale, PLEX_TONEMAP_HELP),
+            ALL_FILTERS
+        );
+        // A binary that could not be run, or one without the filter, answers nothing useful.
+        assert_eq!(ToneMapFilters::read("", ""), ToneMapFilters::default());
+        assert_eq!(
+            ToneMapFilters::read("", PLEX_TONEMAP_HELP),
+            ToneMapFilters::default()
+        );
     }
 
     #[test]

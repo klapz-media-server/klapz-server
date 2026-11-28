@@ -2595,7 +2595,10 @@ mod tests {
             DynamicRange::Pq,
             false,
             Some(ToneMapping::default()),
-            ToneMapFilters::default(),
+            ToneMapFilters {
+                plex_tonemap: true,
+                zscale: false,
+            },
         ) else {
             panic!("PQ is tone-mapped for an SDR player");
         };

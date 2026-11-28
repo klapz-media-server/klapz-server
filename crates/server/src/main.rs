@@ -409,7 +409,13 @@ async fn check_media_tools() {
 /// Lists the transcoder's filters once, so that the first HDR stream does not wait for it, and
 /// says what HDR it can bring to SDR.
 async fn report_tone_mapping(transcoder: Arc<klapz_transcoder::Transcoder>) {
-    if transcoder.tone_map_filters().await.zscale {
+    let filters = transcoder.tone_map_filters().await;
+    if !filters.plex_tonemap {
+        tracing::warn!(
+            "the transcoder is not ffmpeg-plex, whose tonemap the server drives: HDR video goes \
+             to SDR players as it is"
+        );
+    } else if filters.zscale {
         tracing::info!("the transcoder tone-maps PQ and HLG video to SDR");
     } else {
         tracing::warn!(
