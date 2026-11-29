@@ -175,29 +175,30 @@ pub struct ToneMap {
     from_hlg: bool,
 }
 
-/// What happens to a source's dynamic range on its way to a player.
+/// What happens to a source's dynamic range in an encode.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ToneMapDecision {
     AsIs,
     ToSdr(ToneMap),
-    /// The player needs SDR and this source cannot be brought to it here: it goes as it is,
-    /// colors wrong, which whoever starts it is to be told.
+    /// This source cannot be brought to SDR here: an encode keeps its HDR signal in 8 bits,
+    /// colors wrong on a player that displays SDR, which whoever starts it is to be told.
     Unsupported,
 }
 
-/// Whether an encode tone-maps. `mapping` is `None` when an owner turned tone mapping off, and
-/// HDR then goes as it is, as it did before tone mapping existed.
+/// Whether an encode tone-maps, whatever the player displays: encodes are H.264 8-bit, where
+/// an HDR signal bands and no player expects HDR (neither Plex nor Jellyfin encodes it so), so
+/// HDR is kept only by copying the video. `mapping` is `None` when an owner turned tone
+/// mapping off, and HDR then goes as it is, as it did before tone mapping existed.
 #[must_use]
 pub fn decide(
     source: DynamicRange,
-    player_hdr: bool,
     mapping: Option<ToneMapping>,
     filters: ToneMapFilters,
 ) -> ToneMapDecision {
     let Some(mapping) = mapping else {
         return ToneMapDecision::AsIs;
     };
-    if player_hdr || source == DynamicRange::Sdr {
+    if source == DynamicRange::Sdr {
         return ToneMapDecision::AsIs;
     }
     if !filters.plex_tonemap {
@@ -266,11 +267,11 @@ mod tests {
     };
 
     #[test]
-    fn hdr_is_tone_mapped_only_for_a_player_that_displays_sdr() {
+    fn every_hdr_encode_is_tone_mapped_unless_turned_off() {
         let on = Some(ToneMapping::default());
         for filters in [PLEX_TONEMAP, ALL_FILTERS] {
             assert!(matches!(
-                decide(DynamicRange::Pq, false, on, filters),
+                decide(DynamicRange::Pq, on, filters),
                 ToneMapDecision::ToSdr(_)
             ));
             for source in [
@@ -279,15 +280,14 @@ mod tests {
                 DynamicRange::Hlg,
                 DynamicRange::DolbyVisionOnly,
             ] {
-                assert_eq!(decide(source, true, on, filters), ToneMapDecision::AsIs);
-                assert_eq!(decide(source, false, None, filters), ToneMapDecision::AsIs);
+                assert_eq!(decide(source, None, filters), ToneMapDecision::AsIs);
             }
             assert_eq!(
-                decide(DynamicRange::Sdr, false, on, filters),
+                decide(DynamicRange::Sdr, on, filters),
                 ToneMapDecision::AsIs
             );
             assert_eq!(
-                decide(DynamicRange::DolbyVisionOnly, false, on, filters),
+                decide(DynamicRange::DolbyVisionOnly, on, filters),
                 ToneMapDecision::Unsupported
             );
         }
@@ -301,27 +301,20 @@ mod tests {
             zscale: true,
         };
         for source in [DynamicRange::Pq, DynamicRange::Hlg] {
-            assert_eq!(
-                decide(source, false, on, stock),
-                ToneMapDecision::Unsupported
-            );
-            assert_eq!(decide(source, true, on, stock), ToneMapDecision::AsIs);
-            assert_eq!(decide(source, false, None, stock), ToneMapDecision::AsIs);
+            assert_eq!(decide(source, on, stock), ToneMapDecision::Unsupported);
+            assert_eq!(decide(source, None, stock), ToneMapDecision::AsIs);
         }
-        assert_eq!(
-            decide(DynamicRange::Sdr, false, on, stock),
-            ToneMapDecision::AsIs
-        );
+        assert_eq!(decide(DynamicRange::Sdr, on, stock), ToneMapDecision::AsIs);
     }
 
     #[test]
     fn hlg_needs_zscale() {
         let on = Some(ToneMapping::default());
         assert_eq!(
-            decide(DynamicRange::Hlg, false, on, PLEX_TONEMAP),
+            decide(DynamicRange::Hlg, on, PLEX_TONEMAP),
             ToneMapDecision::Unsupported
         );
-        let ToneMapDecision::ToSdr(map) = decide(DynamicRange::Hlg, false, on, ALL_FILTERS) else {
+        let ToneMapDecision::ToSdr(map) = decide(DynamicRange::Hlg, on, ALL_FILTERS) else {
             panic!("HLG is tone-mapped once zscale is there");
         };
         assert_eq!(

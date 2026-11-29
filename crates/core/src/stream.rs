@@ -222,7 +222,8 @@ pub struct StreamLimits {
     /// The video codecs the player decodes, as tracks name them: only those are sent as they
     /// are. `None`, any the protocol carries.
     pub video_codecs: Option<Vec<String>>,
-    /// The player displays HDR: HDR video reaches it as it is, never tone-mapped to SDR.
+    /// The player displays HDR: a copy of HDR video reaches it as it is. Encodes are tone-mapped
+    /// to SDR all the same, being H.264 8-bit.
     pub hdr: bool,
 }
 

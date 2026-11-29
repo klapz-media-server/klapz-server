@@ -299,9 +299,11 @@ const fn adaptation_of(quality: StreamQuality) -> Adaptation {
     }
 }
 
+/// `tone_map`: encodes of this source are tone-mapped. A player that displays HDR still takes a
+/// copy of the video as it is; one that displays SDR never does.
 fn ladder_limits(order: &StreamOrder, tone_map: bool) -> Limits {
     Limits {
-        tone_map,
+        tone_map: tone_map && !order.limits.hdr,
         max_video_kbps: order.limits.max_video_bitrate.map(|bits| bits / 1000),
         convert_audio: order.limits.convert_audio,
         adaptation: adaptation_of(order.limits.quality),
@@ -401,18 +403,19 @@ impl Streams {
         }
     }
 
-    /// Whether this conversion tone-maps, and how. A source that cannot be brought to SDR here
-    /// is sent as it is, and logged so that an owner finds it.
+    /// Whether this conversion's encodes tone-map, and how. A source that cannot be brought to
+    /// SDR here is sent as it is, and logged so that an owner finds it when the player displays
+    /// SDR.
     async fn tone_map_of(&self, order: &StreamOrder) -> Option<tone_map::ToneMap> {
         let decision = tone_map::decide(
             dynamic_range(order.source.dynamic_range),
-            order.limits.hdr,
             self.tone_mapping().await,
             self.transcoder.tone_map_filters().await,
         );
         match decision {
             ToneMapDecision::ToSdr(tone_map) => Some(tone_map),
             ToneMapDecision::AsIs => None,
+            ToneMapDecision::Unsupported if order.limits.hdr => None,
             ToneMapDecision::Unsupported => {
                 tracing::warn!(
                     path = %order.source.path,
@@ -1807,6 +1810,22 @@ mod tests {
             position_ms: 0,
             asked_at: Instant::now(),
         }
+    }
+
+    #[test]
+    fn an_hdr_player_keeps_the_copy_while_encodes_are_tone_mapped() {
+        let scratch = Scratch::new("hdr-player-limits");
+        let mut asked = order(&scratch);
+        assert!(
+            ladder_limits(&asked, true).tone_map,
+            "an SDR player never takes HDR copied"
+        );
+        asked.limits.hdr = true;
+        assert!(
+            !ladder_limits(&asked, true).tone_map,
+            "an HDR player still takes the video copied as it is"
+        );
+        assert!(!ladder_limits(&asked, false).tone_map);
     }
 
     #[test]

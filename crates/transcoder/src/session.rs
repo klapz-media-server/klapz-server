@@ -2593,7 +2593,6 @@ mod tests {
 
         let ToneMapDecision::ToSdr(tone_map) = tone_map::decide(
             DynamicRange::Pq,
-            false,
             Some(ToneMapping::default()),
             ToneMapFilters {
                 plex_tonemap: true,
