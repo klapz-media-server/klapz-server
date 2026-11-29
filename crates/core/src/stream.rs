@@ -5,6 +5,8 @@
 //! at addresses of its own, opened by a secret of its own rather than by the caller's token: a
 //! player hands those addresses to components that never see the account.
 
+use crate::language::LanguageTag;
+use crate::marker::Marker;
 use crate::metadata::MediaStream;
 use crate::playback::{PlaybackOutput, StreamDecision};
 use crate::sidecar::{SidecarError, SidecarSource};
@@ -29,7 +31,7 @@ pub struct StreamTrack {
     /// The index the transcoder addresses the track by.
     pub position: i32,
     pub codec: String,
-    pub language: Option<String>,
+    pub language: Option<LanguageTag>,
     /// Bits per second, when measured.
     pub bitrate: Option<i32>,
     /// The page a teletext track's subtitles are decoded from, when it declares one.
@@ -41,7 +43,7 @@ impl StreamTrack {
         Self {
             position: stream.position,
             codec: stream.codec.clone().unwrap_or_default(),
-            language: stream.language.clone(),
+            language: stream.language,
             bitrate: stream.bitrate,
             teletext_page: stream
                 .subtitle
@@ -227,6 +229,19 @@ pub struct StreamLimits {
     pub hdr: bool,
 }
 
+/// A chapter a conversion's manifest signals, on the media's timeline, which every segment of
+/// the stream keeps whatever its starting position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamChapter {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    /// As the file names it, numbered or not; `None` when it names none.
+    pub title: Option<String>,
+    /// Its title in each language the file names it, which a signal able to carry them all
+    /// carries.
+    pub titles: Vec<crate::chapter::ChapterTitle>,
+}
+
 #[derive(Debug, Clone)]
 pub struct StreamOrder {
     /// The name the stream is stored under: a new start under it replaces it.
@@ -241,6 +256,12 @@ pub struct StreamOrder {
     /// The text formats the player draws subtitles in, by preference; empty when it named none.
     pub subtitle_formats: Vec<SubtitleFormat>,
     pub position_ms: i64,
+    /// The work's intros, credits and advertisements, which a conversion's manifests announce
+    /// on its timeline for a player to skip; bookmarks are the viewer's and stay out of them.
+    pub markers: Vec<Marker>,
+    /// The chapters the manifest signals, each protocol its own way: Apple's session data in
+    /// HLS, SCTE-35 events in DASH. Empty, it signals none.
+    pub chapters: Vec<StreamChapter>,
     /// When the player asked for it. Two starts of one playback can reach the engine in either
     /// order, so the later one asked for is the one kept, not the later one to arrive.
     pub asked_at: std::time::Instant,

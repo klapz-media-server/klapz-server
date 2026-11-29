@@ -626,6 +626,18 @@ impl Query {
         .await
     }
 
+    /// The MCP client an OAuth authorization request names, as its approval page shows it.
+    /// Null when no client has this identifier or registered this redirect URI: the request
+    /// must then be refused without sending anything there. Open to anyone.
+    async fn mcp_client(
+        &self,
+        context: &Context<'_>,
+        #[graphql(desc = "The request's `client_id`.")] client_id: String,
+        #[graphql(desc = "The request's `redirect_uri`.")] redirect_uri: String,
+    ) -> Result<Option<crate::mcp_oauth::McpClientObject>> {
+        crate::mcp_oauth::mcp_client(context, &client_id, &redirect_uri)
+    }
+
     /// Who is asking: a user, or no one.
     async fn viewer(&self, context: &Context<'_>) -> crate::access::Viewer {
         crate::access::viewer(context)
@@ -914,9 +926,18 @@ pub fn build_schema(context: ApiContext) -> ApiSchema {
             &matching.repository,
         )))
     });
+    let themes = context.matching.as_ref().map(|matching| {
+        loader(crate::theme::ThemesLoader::new(Arc::clone(
+            &matching.repository,
+        )))
+    });
     let builder = Schema::build(Query, crate::playback::Mutation, EmptySubscription);
     let builder = match images {
         Some(images) => builder.data(images),
+        None => builder,
+    };
+    let builder = match themes {
+        Some(themes) => builder.data(themes),
         None => builder,
     };
     builder

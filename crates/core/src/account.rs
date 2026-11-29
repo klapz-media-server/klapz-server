@@ -274,8 +274,8 @@ struct Claims {
 
 /// The secret sessions are signed with. Its bytes never reach `Debug` output.
 pub struct SessionKey {
-    encoding: EncodingKey,
-    decoding: DecodingKey,
+    pub(crate) encoding: EncodingKey,
+    pub(crate) decoding: DecodingKey,
 }
 
 impl std::fmt::Debug for SessionKey {

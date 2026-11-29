@@ -65,7 +65,7 @@ fn section(id: i64, kind: SectionKind, title: &str) -> LibrarySection {
         kind,
         title: title.to_owned(),
         title_sort: None,
-        language: "fr-FR".to_owned(),
+        language: klapz_core::language::LanguageTag::parse("fr-FR").unwrap(),
         uuid: format!("uuid-{id}"),
         created_at: 1_795_163_514,
         updated_at: 1_795_163_514,
@@ -310,7 +310,7 @@ fn doodlebug_tracks() -> Vec<MediaStream> {
         1,
         "opus",
     );
-    audio.language = Some("en".to_owned());
+    audio.language = klapz_core::language::LanguageTag::parse("en");
     audio.channels = Some(2);
     audio.bitrate = Some(128);
     audio.is_default = true;
@@ -376,6 +376,7 @@ fn metadata(
         codec_tag: Some("[0][0][0][0]".to_owned()),
         profile: None,
         language: None,
+        stated_language: None,
         time_base: Some("1/90000".to_owned()),
         mime_type: None,
         filename: None,
@@ -507,12 +508,32 @@ impl Harness {
     /// `bob`, given the same, connected through Plex only; `carol`, whose Jellyfin connection
     /// was switched off; `owner`, an owner connected through Jellyfin. All with one password.
     pub async fn new() -> Self {
-        Self::with_items(items(), klapz_core::metadata::FileAnalysis::Complete).await
+        Self::with_items(
+            items(),
+            klapz_core::metadata::FileAnalysis::Complete,
+            Vec::new(),
+        )
+        .await
     }
 
     /// The same, the film's file found by a scan and not read yet.
     pub async fn with_film_unread() -> Self {
-        Self::with_items(items(), klapz_core::metadata::FileAnalysis::Pending).await
+        Self::with_items(
+            items(),
+            klapz_core::metadata::FileAnalysis::Pending,
+            Vec::new(),
+        )
+        .await
+    }
+
+    /// The same, with these chapters.
+    pub async fn with_chapters(chapters: Vec<klapz_core::chapter::Chapter>) -> Self {
+        Self::with_items(
+            items(),
+            klapz_core::metadata::FileAnalysis::Complete,
+            chapters,
+        )
+        .await
     }
 
     /// The same, with the episode released at this time.
@@ -523,12 +544,18 @@ impl Harness {
                 item.released_on = Some(at);
             }
         }
-        Self::with_items(items, klapz_core::metadata::FileAnalysis::Complete).await
+        Self::with_items(
+            items,
+            klapz_core::metadata::FileAnalysis::Complete,
+            Vec::new(),
+        )
+        .await
     }
 
     async fn with_items(
         items: Vec<MetadataItem>,
         film: klapz_core::metadata::FileAnalysis,
+        chapters: Vec<klapz_core::chapter::Chapter>,
     ) -> Self {
         let access = Arc::new(InMemoryAccess::default());
         let hash = klapz_core::account::hash_password(PASSWORD).unwrap();
@@ -592,7 +619,11 @@ impl Harness {
         let schema = build_schema(ApiContext {
             capabilities: ServerCapabilities::new(ServerIdentity::new(MACHINE, "0.1.0"), 0),
             library: Arc::new(library),
-            metadata: Arc::new(metadata(items.clone(), film).with_collections(&collections)),
+            metadata: Arc::new(
+                metadata(items.clone(), film)
+                    .with_chapters(chapters)
+                    .with_collections(&collections),
+            ),
             playback: Arc::new(klapz_core::testing::InMemoryPlayback::default()),
             play_queues: Arc::new(klapz_core::testing::InMemoryPlayQueues::default()),
             playlists: Arc::new(klapz_core::testing::InMemoryPlaylists::new(items)),

@@ -23,7 +23,7 @@ fn schema() -> ApiSchema {
         kind: SectionKind::Movie,
         title: "VF - Films".to_owned(),
         title_sort: None,
-        language: "fr-FR".to_owned(),
+        language: klapz_core::language::LanguageTag::parse("fr-FR").unwrap(),
         uuid: "2cd48489-54c0-41e9-ae62-f3dcb0f3c249".to_owned(),
         created_at: 1_477_835_115,
         updated_at: 1_792_916_300,
@@ -105,7 +105,7 @@ fn section(id: i64, kind: SectionKind, title: &str) -> LibrarySection {
         kind,
         title: title.to_owned(),
         title_sort: None,
-        language: "fr-FR".to_owned(),
+        language: klapz_core::language::LanguageTag::parse("fr-FR").unwrap(),
         uuid: format!("uuid-{id}"),
         created_at: 0,
         updated_at: 0,
@@ -1431,7 +1431,7 @@ fn track(
         kind,
         position,
         codec: Some(codec.to_owned()),
-        language: Some("fr".to_owned()),
+        language: klapz_core::language::LanguageTag::parse("fr"),
         channels: None,
         bitrate: Some(256_000),
         is_default: true,
@@ -1770,6 +1770,58 @@ async fn starting_a_stream_hands_out_its_address_and_records_its_session() {
 }
 
 #[tokio::test]
+async fn a_stream_carries_the_markers_of_what_it_plays_and_the_engine_the_works_own() {
+    use klapz_core::marker::{Marker, MarkerKind};
+    let marker = |id: i64, kind, owner: Option<i64>| Marker {
+        id: klapz_core::MarkerId::new(id),
+        item: RatingKey::new(577_986),
+        kind,
+        owner: owner.map(klapz_core::UserId::new),
+        start_ms: 5_418_000,
+        end_ms: Some(5_978_000),
+        is_final: kind == MarkerKind::Credits,
+        version: Some(1),
+        title: None,
+        color: None,
+    };
+    let (version, file, tracks) = soul_media();
+    let engine = Arc::new(klapz_core::testing::StubStreams::default());
+    let schema = serving(
+        Arc::clone(&engine),
+        InMemoryMetadata::new(vec![item(577_986, 4, ItemKind::Movie, "Soul", None)])
+            .with_media(vec![version], vec![file], tracks)
+            .with_markers(vec![
+                marker(1, MarkerKind::Credits, None),
+                marker(2, MarkerKind::Bookmark, Some(1000)),
+            ]),
+    );
+    let request = as_owner(
+        r"mutation Start($input: StartStreamInput!) {
+          startStream(input: $input) {
+            stream { markers { nodes { kind startMs endMs final } } }
+          }
+        }",
+    )
+    .variables(async_graphql::Variables::from_json(serde_json::json!({
+        "input": { "file": GlobalId::encode("MediaFile", 910) },
+    })));
+    let response = schema.execute(request).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = serde_json::to_value(response.data).unwrap();
+    assert_eq!(
+        data["startStream"]["stream"]["markers"]["nodes"],
+        serde_json::json!([
+            { "kind": "CREDITS", "startMs": 5_418_000, "endMs": 5_978_000, "final": true },
+            { "kind": "BOOKMARK", "startMs": 5_418_000, "endMs": 5_978_000, "final": false },
+        ])
+    );
+    // The manifests announce the work's markers only: a bookmark is the viewer's.
+    let orders = engine.started.lock().unwrap();
+    let announced: Vec<MarkerKind> = orders[0].markers.iter().map(|m| m.kind).collect();
+    assert_eq!(announced, [MarkerKind::Credits]);
+}
+
+#[tokio::test]
 async fn text_subtitles_need_a_format_the_player_reads() {
     let engine = Arc::new(klapz_core::testing::StubStreams::default());
     let schema = streamable(Arc::clone(&engine));
@@ -1790,6 +1842,110 @@ async fn text_subtitles_need_a_format_the_player_reads() {
         }])
     );
     assert!(engine.started.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn chapters_are_signalled_only_when_asked_and_in_the_protocols_own_way() {
+    let engine = Arc::new(klapz_core::testing::StubStreams::default());
+    let (version, file, tracks) = soul_media();
+    let chapter = |id: i64, index: u32, start_ms: i64, end_ms: i64, title: Option<&str>| {
+        klapz_core::chapter::Chapter {
+            id: klapz_core::ChapterId::new(id),
+            item: RatingKey::new(577_986),
+            index,
+            start_ms,
+            end_ms,
+            title: title.map(ToOwned::to_owned),
+            titles: title
+                .map(|title| klapz_core::chapter::ChapterTitle {
+                    language: "en".to_owned(),
+                    title: title.to_owned(),
+                })
+                .into_iter()
+                .collect(),
+            image_version: None,
+            stated: klapz_core::chapter::StatedChapter {
+                title: Some(format!("Chapter {index:02}")),
+                start_us: None,
+            },
+        }
+    };
+    let schema = serving(
+        Arc::clone(&engine),
+        InMemoryMetadata::new(vec![item(577_986, 4, ItemKind::Movie, "Soul", None)])
+            .with_media(vec![version], vec![file], tracks)
+            .with_chapters(vec![
+                chapter(1, 1, 0, 433_224, Some("A Day in a Life")),
+                chapter(2, 2, 433_224, 1_462_540, None),
+            ]),
+    );
+    let file = GlobalId::encode("MediaFile", 910);
+
+    let started = start(
+        &schema,
+        serde_json::json!({
+            "file": file,
+            "protocol": "HLS",
+            "chapterSignals": ["APPLE_SESSION_DATA"],
+        }),
+    )
+    .await;
+    assert_eq!(started["userErrors"], serde_json::json!([]));
+    let unasked = start(&schema, serde_json::json!({ "file": file })).await;
+    assert_eq!(unasked["userErrors"], serde_json::json!([]));
+    {
+        let orders = engine.started.lock().unwrap();
+        let titles: Vec<_> = orders[0]
+            .chapters
+            .iter()
+            .map(|chapter| (chapter.start_ms, chapter.end_ms, chapter.title.as_deref()))
+            .collect();
+        // A chapter the reference leaves unnamed keeps the number its file gives it.
+        assert_eq!(
+            titles,
+            [
+                (0, 433_224, Some("A Day in a Life")),
+                (433_224, 1_462_540, Some("Chapter 02")),
+            ]
+        );
+        assert_eq!(orders[0].chapters[0].titles[0].language, "en");
+        assert!(orders[0].chapters[1].titles.is_empty());
+        assert!(orders[1].chapters.is_empty());
+    }
+    let read = schema
+        .execute(as_owner(format!(
+            r#"{{ node(id: "{}") {{ ... on Movie {{ chapters {{ nodes {{ title titles {{ language title }} }} }} }} }} }}"#,
+            GlobalId::encode("Item", 577_986)
+        )))
+        .await;
+    assert!(read.errors.is_empty(), "{:?}", read.errors);
+    assert_eq!(
+        serde_json::to_value(read.data).unwrap()["node"]["chapters"]["nodes"],
+        serde_json::json!([
+            {
+                "title": "A Day in a Life",
+                "titles": [{ "language": "en", "title": "A Day in a Life" }],
+            },
+            { "title": null, "titles": [] },
+        ])
+    );
+
+    // Apple's signal is HLS's, SCTE-35's DASH's, and direct play has no manifest at all.
+    for input in [
+        serde_json::json!({ "file": file, "chapterSignals": ["APPLE_SESSION_DATA"] }),
+        serde_json::json!({ "file": file, "protocol": "HLS", "chapterSignals": ["SCTE35"] }),
+        serde_json::json!({ "file": file, "directPlay": true, "chapterSignals": ["SCTE35"] }),
+    ] {
+        let refused = start(&schema, input).await;
+        assert_eq!(
+            refused["userErrors"],
+            serde_json::json!([{
+                "field": ["input", "chapterSignals"],
+                "code": "CHAPTER_SIGNAL_UNSUPPORTED"
+            }])
+        );
+    }
+    assert_eq!(engine.started.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -3426,6 +3582,7 @@ async fn a_file_states_its_rates_and_what_does_not_play() {
         codec_tag: Some("[0][0][0][0]".to_owned()),
         profile: None,
         language: None,
+        stated_language: None,
         time_base: Some("1/90000".to_owned()),
         mime_type: Some("image/jpeg".to_owned()),
         filename: Some("cover.jpg".to_owned()),

@@ -1646,7 +1646,7 @@ impl InMemoryMetadata {
                         .tracks_of(item.id)
                         .iter()
                         .filter_map(|track| track_field.of(track))
-                        .map(|value| FieldValue::Text(value.to_owned()))
+                        .map(|value| FieldValue::Text(value.into_owned()))
                         .collect(),
                 }
             })
@@ -1928,6 +1928,10 @@ type StoredDevice = (
     i64,
 );
 
+/// What [`InMemoryAccess`] keeps of an OAuth grant beside its device: its client's digest and
+/// the refresh token it replaced.
+type StoredGrant = (String, Option<String>);
+
 /// Users held in memory, for tests that exercise the schema's access rules.
 #[derive(Debug, Default)]
 pub struct InMemoryAccess {
@@ -1935,6 +1939,8 @@ pub struct InMemoryAccess {
     permissions: std::sync::Mutex<Vec<crate::access::LibraryPermission>>,
     extensions: std::sync::Mutex<Vec<crate::access::UserExtension>>,
     devices: std::sync::Mutex<Vec<StoredDevice>>,
+    /// An OAuth grant's client digest and the refresh token it replaced, by user and device.
+    grants: std::sync::Mutex<std::collections::HashMap<(crate::ids::UserId, String), StoredGrant>>,
     accounts: std::sync::Mutex<Vec<crate::access::AccountLink>>,
     passwords: std::sync::Mutex<Vec<(crate::ids::UserId, String)>>,
 }
@@ -2394,6 +2400,92 @@ impl crate::access::AccessRepository for InMemoryAccess {
             extension,
             permissions,
         }))
+    }
+
+    async fn open_grant(
+        &self,
+        user: crate::ids::UserId,
+        extension: crate::access::Extension,
+        device: &crate::access::ExtensionDevice,
+        client_digest: &str,
+        token_digest: &str,
+        now: i64,
+    ) -> Result<(), crate::access::AccessError> {
+        self.issue_device_token(user, extension, device, token_digest, now)
+            .await?;
+        locked(&self.grants).insert((user, device.id.clone()), (client_digest.to_owned(), None));
+        Ok(())
+    }
+
+    async fn rotate_grant(
+        &self,
+        extension: crate::access::Extension,
+        client_digest: &str,
+        token_digest: &str,
+        replacement_digest: &str,
+        issued_after: i64,
+        now: i64,
+    ) -> Result<crate::access::Rotation, crate::access::AccessError> {
+        use crate::access::Rotation;
+        let mut devices = locked(&self.devices);
+        let mut grants = locked(&self.grants);
+        let current = devices.iter().position(|(owner, of, device, digest, _)| {
+            *of == extension
+                && digest == token_digest
+                && grants
+                    .get(&(*owner, device.id.clone()))
+                    .is_some_and(|(client, _)| client == client_digest)
+        });
+        if let Some(index) = current {
+            let (user, _, device, digest, issued) = &mut devices[index];
+            let key = (*user, device.id.clone());
+            if *issued < issued_after {
+                grants.remove(&key);
+                devices.remove(index);
+                return Ok(Rotation::Unknown);
+            }
+            replacement_digest.clone_into(digest);
+            *issued = now;
+            if let Some((_, previous)) = grants.get_mut(&key) {
+                *previous = Some(token_digest.to_owned());
+            }
+            return Ok(Rotation::Rotated {
+                user: key.0,
+                grant: key.1,
+            });
+        }
+        let spent = grants
+            .iter()
+            .find(|(_, (_, previous))| previous.as_deref() == Some(token_digest))
+            .map(|(key, _)| key.clone());
+        match spent {
+            Some(key) => {
+                grants.remove(&key);
+                devices.retain(|(owner, of, device, ..)| {
+                    (*owner, *of, &device.id) != (key.0, extension, &key.1)
+                });
+                Ok(Rotation::Reused)
+            }
+            None => Ok(Rotation::Unknown),
+        }
+    }
+
+    async fn device_grant(
+        &self,
+        extension: crate::access::Extension,
+        user: crate::ids::UserId,
+        device_id: &str,
+    ) -> Result<Option<crate::access::Grant>, crate::access::AccessError> {
+        let digest = locked(&self.devices)
+            .iter()
+            .find(|(owner, of, device, ..)| {
+                *owner == user && *of == extension && device.id == device_id
+            })
+            .map(|(.., digest, _)| digest.clone());
+        match digest {
+            Some(digest) => self.grant(extension, &digest).await,
+            None => Ok(None),
+        }
     }
 
     async fn link_account(
@@ -3986,6 +4078,16 @@ pub struct RecordedScans {
     /// The files a test says cannot be read yet, and those a player had read.
     pub unread: std::sync::Mutex<Vec<crate::ids::PartId>>,
     pub read_now: std::sync::Mutex<Vec<crate::ids::PartId>>,
+    /// What detection was asked for: the item, the kinds, whether forced.
+    pub detections: std::sync::Mutex<
+        Vec<(
+            crate::ids::RatingKey,
+            Vec<crate::detection::DetectionKind>,
+            bool,
+        )>,
+    >,
+    /// How many times a setting of the analysis was said to change.
+    pub settings_changes: std::sync::atomic::AtomicUsize,
 }
 
 #[async_trait::async_trait]
@@ -4049,8 +4151,27 @@ impl crate::scan::ScanControl for RecordedScans {
             .unwrap_or_default())
     }
 
+    fn settings_changed(&self) {
+        self.settings_changes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
     fn files(&self) -> &dyn crate::files::LibraryFiles {
         &self.directories
+    }
+
+    async fn detect_markers(
+        &self,
+        _section: SectionId,
+        item: crate::ids::RatingKey,
+        kinds: &[crate::detection::DetectionKind],
+        force: bool,
+    ) -> Result<bool, crate::detection::DetectionError> {
+        self.detections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((item, kinds.to_vec(), force));
+        Ok(true)
     }
 }
 
@@ -4179,7 +4300,7 @@ impl crate::files::LibraryFiles for KnownDirectories {
 }
 
 /// Reads the files a scan queued in a library as the background analysis does — every file's
-/// headers, then its packets — from the analysis `read` gives for each stored path: the
+/// headers, then its packets, its extractions ending at once — from the analysis `read` gives for each stored path: the
 /// headers it states, then its deep analysis when it has one. A path `read` gives nothing for
 /// is a file that is not media.
 ///
@@ -4203,28 +4324,47 @@ pub async fn read_queued(
         }
         for file in files {
             let analysis = read(&file.path);
-            if file.analysis == crate::metadata::FileAnalysis::Pending {
-                let headers = analysis.map(|mut analysis| {
-                    analysis.deep = None;
-                    analysis
-                });
-                store.store_headers(&file, headers.as_ref(), now).await?;
-            } else {
-                let deep = analysis.and_then(|analysis| analysis.deep);
-                store.store_measurement(&file, deep.as_ref(), now).await?;
+            match file.task {
+                crate::scan::MediaTask::Headers => {
+                    let headers = analysis.map(|mut analysis| {
+                        analysis.deep = None;
+                        analysis
+                    });
+                    store.store_headers(&file, headers.as_ref(), now).await?;
+                }
+                crate::scan::MediaTask::Packets => {
+                    let deep = analysis.and_then(|analysis| analysis.deep);
+                    store.store_measurement(&file, deep.as_ref(), now).await?;
+                }
+                crate::scan::MediaTask::Subtitles | crate::scan::MediaTask::PreviewThumbnails => {
+                    store.finish_task(&file).await?;
+                }
             }
         }
     }
 }
 
-/// Server settings held in memory.
+/// Server and library settings held in memory.
 #[derive(Debug, Default)]
 pub struct InMemorySettings {
-    stored: std::sync::Mutex<Vec<crate::settings::StoredSetting>>,
+    stored: std::sync::Mutex<
+        Vec<(
+            crate::settings::SettingScope,
+            crate::settings::StoredSetting,
+        )>,
+    >,
 }
 
 impl InMemorySettings {
-    fn stored_rows(&self) -> std::sync::MutexGuard<'_, Vec<crate::settings::StoredSetting>> {
+    fn stored_rows(
+        &self,
+    ) -> std::sync::MutexGuard<
+        '_,
+        Vec<(
+            crate::settings::SettingScope,
+            crate::settings::StoredSetting,
+        )>,
+    > {
         self.stored
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -4235,18 +4375,39 @@ impl InMemorySettings {
 impl crate::settings::SettingsRepository for InMemorySettings {
     async fn stored(
         &self,
+        scope: crate::settings::SettingScope,
         keys: &[&str],
     ) -> Result<Vec<crate::settings::StoredSetting>, crate::settings::SettingsError> {
         Ok(self
             .stored_rows()
             .iter()
-            .filter(|row| keys.contains(&row.key.as_str()))
-            .cloned()
+            .filter(|(of, row)| *of == scope && keys.contains(&row.key.as_str()))
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
+    async fn library_values(
+        &self,
+        keys: &[&str],
+    ) -> Result<Vec<(SectionId, crate::settings::StoredSetting)>, crate::settings::SettingsError>
+    {
+        Ok(self
+            .stored_rows()
+            .iter()
+            .filter_map(|(scope, row)| match scope {
+                crate::settings::SettingScope::Library(section)
+                    if keys.contains(&row.key.as_str()) =>
+                {
+                    Some((*section, row.clone()))
+                }
+                _ => None,
+            })
             .collect())
     }
 
     async fn apply(
         &self,
+        scope: crate::settings::SettingScope,
         changes: &[crate::settings::SettingChange],
         by: crate::ids::UserId,
         at: i64,
@@ -4257,14 +4418,17 @@ impl crate::settings::SettingsRepository for InMemorySettings {
             let key = match change {
                 SettingChange::Set { key, .. } | SettingChange::Reset { key } => *key,
             };
-            rows.retain(|row| row.key != key);
+            rows.retain(|(of, row)| !(*of == scope && row.key == key));
             if let SettingChange::Set { value, .. } = change {
-                rows.push(StoredSetting {
-                    key: key.to_owned(),
-                    value: value.clone(),
-                    updated_at: at,
-                    updated_by: Some(by),
-                });
+                rows.push((
+                    scope,
+                    StoredSetting {
+                        key: key.to_owned(),
+                        value: value.clone(),
+                        updated_at: at,
+                        updated_by: Some(by),
+                    },
+                ));
             }
         }
         Ok(())

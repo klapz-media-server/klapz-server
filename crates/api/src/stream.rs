@@ -4,12 +4,13 @@
 //! secret of its own, so the player needs no account token to read it. The playback session
 //! it records is the stream's identity: `stopStream` names it.
 
-use async_graphql::{Context, Enum, InputObject, Result, SimpleObject, ID};
+use async_graphql::{ComplexObject, Context, Enum, InputObject, Result, SimpleObject, ID};
 use klapz_core::lifecycle::{FallbackError, StartError};
 use klapz_core::playback::{NewPlaybackSession, PlaybackOutput, StreamDecision};
 use klapz_core::stream::{
-    Delivery, DynamicRange, FallbackRefusal, StartedStream, StreamError, StreamLimits, StreamOrder,
-    StreamProtocol, StreamQuality, StreamSource, StreamTrack, SubtitleFormat, SubtitleOutput,
+    Delivery, DynamicRange, FallbackRefusal, StartedStream, StreamChapter, StreamError,
+    StreamLimits, StreamOrder, StreamProtocol, StreamQuality, StreamSource, StreamTrack,
+    SubtitleFormat, SubtitleOutput,
 };
 use klapz_core::tracks::selected_tracks;
 use klapz_core::{now_epoch, MediaStream, PartId, RatingKey, StreamKind};
@@ -121,6 +122,30 @@ impl From<SubtitleFormat> for SubtitleFormatType {
     }
 }
 
+/// How a conversion's manifest signals the item's chapters. Neither is a standard of its
+/// protocol, which defines none: each is the convention players of that protocol read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum ChapterSignalType {
+    /// Apple's convention for HLS: the master playlist names a JSON document of the chapters,
+    /// `EXT-X-SESSION-DATA` with `DATA-ID="com.apple.hls.chapters"`, each chapter with its
+    /// start, duration and titles, one per language the file names it in.
+    AppleSessionData,
+    /// For DASH, an `EventStream` of SCTE-35 segmentation descriptors in XML
+    /// (`urn:scte:scte35:2013:xml`): a Chapter Start (`0x20`) and a Chapter End (`0x21`) per
+    /// chapter. SCTE-35 carries no title.
+    #[graphql(name = "SCTE35")]
+    Scte35,
+}
+
+impl ChapterSignalType {
+    const fn protocol(self) -> StreamProtocol {
+        match self {
+            Self::AppleSessionData => StreamProtocol::Hls,
+            Self::Scte35 => StreamProtocol::Dash,
+        }
+    }
+}
+
 /// A stream to start.
 #[derive(Debug, InputObject)]
 pub struct StartStreamInput {
@@ -169,6 +194,10 @@ pub struct StartStreamInput {
     /// Where to start, in milliseconds.
     #[graphql(default)]
     pub position_ms: i64,
+    /// How the manifest signals the item's chapters, each signal for its own protocol: none
+    /// when left out or empty, nothing either when the item has no chapters. A signal of
+    /// another protocol, or any for direct play, which has no manifest, is refused.
+    pub chapter_signals: Option<Vec<ChapterSignalType>>,
     /// The client's own name for this stream: a later start under it replaces this one. A
     /// fresh name when left out.
     pub key: Option<String>,
@@ -199,6 +228,21 @@ impl StartStreamInput {
             video_codecs: self.video_codecs.clone(),
             hdr: self.hdr,
         }
+    }
+
+    /// Whether every chapter signal asked for is one the manifest of this delivery carries.
+    fn chapter_signals_fit(&self) -> bool {
+        let mut signals = self.chapter_signals.iter().flatten();
+        match self.delivery() {
+            Delivery::Original => signals.next().is_none(),
+            Delivery::Converted(protocol) => signals.all(|signal| signal.protocol() == protocol),
+        }
+    }
+
+    fn signals_chapters(&self) -> bool {
+        self.chapter_signals
+            .as_ref()
+            .is_some_and(|signals| !signals.is_empty())
     }
 
     fn readable_subtitle_formats(&self) -> Vec<SubtitleFormat> {
@@ -250,7 +294,11 @@ pub struct StreamSubtitleFileObject {
 
 /// A stream that was started.
 #[derive(Debug, SimpleObject)]
+#[graphql(complex)]
 pub struct StreamObject {
+    /// The film or episode played, whose markers the stream carries.
+    #[graphql(skip)]
+    pub item: RatingKey,
     /// How the file reaches the player.
     pub delivery: StreamDeliveryType,
     /// How it is cut up. Null for direct play.
@@ -286,6 +334,27 @@ pub struct StreamObject {
     pub height: Option<i32>,
 }
 
+#[ComplexObject]
+impl StreamObject {
+    /// The markers of what is played, as `Movie.markers` and `Episode.markers` list them: what
+    /// a player's "Skip intro" and "Skip credits" read, whatever the delivery. A conversion's
+    /// manifests carry the work's own as well — a DASH `EventStream` of scheme
+    /// `urn:klapz:marker`, HLS `EXT-X-DATERANGE`s of that class — for players that read them
+    /// there.
+    async fn markers(
+        &self,
+        context: &Context<'_>,
+        #[graphql(desc = "Return markers after this cursor.")] after: Option<String>,
+        #[graphql(desc = "Return markers before this cursor.")] before: Option<String>,
+        #[graphql(desc = "Return at most this many markers from the start of the range.")]
+        first: Option<i32>,
+        #[graphql(desc = "Return at most this many markers from the end of the range.")]
+        last: Option<i32>,
+    ) -> Result<crate::marker::MarkerConnection> {
+        crate::marker::markers_of(context, self.item, after, before, first, last).await
+    }
+}
+
 /// Why a stream could not be started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub enum StreamErrorCode {
@@ -306,6 +375,8 @@ pub enum StreamErrorCode {
     SessionTerminated,
     /// A start of the same playback asked for after this one has replaced it.
     Superseded,
+    /// A chapter signal asked for is not one of the protocol's, or the stream has no manifest.
+    ChapterSignalUnsupported,
     /// The file's media could not be read yet — it cannot be opened, the media tools cannot
     /// run, or it took too long — so nothing tells how to play it. The analysis reads it later.
     NotAnalyzed,
@@ -335,6 +406,9 @@ impl StreamUserError {
             StreamErrorCode::TooManyStreams => "too many streams are running",
             StreamErrorCode::SessionTerminated => "this session was terminated",
             StreamErrorCode::Superseded => "a later start of the same playback replaced this one",
+            StreamErrorCode::ChapterSignalUnsupported => {
+                "this chapter signal is not one of this stream's manifest"
+            }
             StreamErrorCode::NotAnalyzed => {
                 "this file cannot be read yet; it will be once the server reaches it"
             }
@@ -494,6 +568,9 @@ async fn prepare(
     let asked_at = std::time::Instant::now();
     let caller = crate::access::require_caller(context)?;
     let refused = |field: &str, code: StreamErrorCode| Ok(Err(StreamUserError::new(field, code)));
+    if !input.chapter_signals_fit() {
+        return refused("chapterSignals", StreamErrorCode::ChapterSignalUnsupported);
+    }
 
     let file = match playable_file(context, &input.file).await? {
         Ok(file) => file,
@@ -577,6 +654,8 @@ async fn prepare(
             subtitle,
             subtitle_formats: input.readable_subtitle_formats(),
             position_ms: input.position_ms.max(0),
+            markers: announced_markers(api, item.id).await?,
+            chapters: signalled_chapters(api, input, item.id).await?,
             asked_at,
         },
         item: item.id,
@@ -585,6 +664,44 @@ async fn prepare(
             .map(|stream| (stream.position, stream.id))
             .collect(),
     }))
+}
+
+/// The work's own markers, which the manifests announce: a viewer's bookmarks stay out of them.
+async fn announced_markers(
+    api: &ApiContext,
+    item: RatingKey,
+) -> Result<Vec<klapz_core::marker::Marker>> {
+    Ok(api
+        .metadata
+        .markers(&[item], None)
+        .await?
+        .into_iter()
+        .filter(|marker| !marker.kind.is_personal())
+        .collect())
+}
+
+/// The item's chapters, as the manifest signals them, when the input asks for any signal.
+async fn signalled_chapters(
+    api: &ApiContext,
+    input: &StartStreamInput,
+    item: RatingKey,
+) -> Result<Vec<StreamChapter>> {
+    if !input.signals_chapters() {
+        return Ok(Vec::new());
+    }
+    Ok(api
+        .metadata
+        .chapters(&[item])
+        .await?
+        .into_iter()
+        .map(|chapter| StreamChapter {
+            start_ms: chapter.start_ms,
+            end_ms: chapter.end_ms,
+            // A numbered title is still a name a player can show.
+            title: chapter.title.or(chapter.stated.title),
+            titles: chapter.titles,
+        })
+        .collect())
 }
 
 /// The subtitle tracks inside the file, sidecars aside: those a conversion extracts.
@@ -696,7 +813,13 @@ pub(crate) async fn start_stream(
     };
     Ok(StartStreamPayload {
         client_mutation_id: input.client_mutation_id,
-        stream: Some(stream_object(started, delivery, quality, &subtitle_ids)),
+        stream: Some(stream_object(
+            started,
+            item,
+            delivery,
+            quality,
+            &subtitle_ids,
+        )),
         session: Some(PlaybackSessionObject(session)),
         user_errors: Vec::new(),
     })
@@ -704,6 +827,7 @@ pub(crate) async fn start_stream(
 
 fn stream_object(
     started: StartedStream,
+    item: RatingKey,
     delivery: Delivery,
     quality: StreamQualityType,
     subtitle_ids: &[(i32, klapz_core::StreamId)],
@@ -728,6 +852,7 @@ fn stream_object(
         ),
     };
     StreamObject {
+        item,
         delivery,
         protocol,
         quality,

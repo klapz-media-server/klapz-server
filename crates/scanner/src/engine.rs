@@ -6,6 +6,7 @@
 mod artwork;
 mod bif;
 mod fingerprint;
+mod frames;
 mod identity;
 mod loudness;
 mod probe;
@@ -21,10 +22,11 @@ use tokio::process::{Child, ChildStdout, Command};
 pub use artwork::{artwork, chapter_thumbs};
 pub use bif::preview_index;
 pub use fingerprint::fingerprint;
+pub use frames::frame_signals;
 pub use identity::identify;
 pub use loudness::loudness;
 pub use probe::{analysis_from_ffprobe, measure, probe};
-pub use subtitles::extract_subtitle;
+pub use subtitles::{extract_subtitle, extract_subtitles};
 
 use crate::report;
 

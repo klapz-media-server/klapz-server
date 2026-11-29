@@ -1,13 +1,15 @@
 //! Scans running in the background: at most one per library, each cancellable at once, and the
-//! analysis of what they find, which goes on after them.
+//! analysis of what they find and the detection of its intros and credits, which go on after
+//! them.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::Notify;
 
+use crate::detection::{BackgroundDetection, DetectionError, DetectionKind};
 use crate::files::LibraryFiles;
-use crate::ids::{PartId, SectionId};
+use crate::ids::{PartId, RatingKey, SectionId};
 use crate::scan::{
     scan_section, AnalysisProgress, BackgroundAnalysis, ScanError, ScanRequest, Scanner,
 };
@@ -61,9 +63,29 @@ pub trait ScanControl: Send + Sync + std::fmt::Debug {
     /// Storage's failure.
     async fn analysis(&self, section: SectionId) -> Result<LibraryAnalysis, ScanError>;
 
+    /// A setting of the analysis changed, for the server or a library: what it turned on is
+    /// taken at once rather than at the next scan.
+    fn settings_changed(&self);
+
     /// What the scans read libraries through, and so where a root an owner names is looked
     /// up before a library is given it.
     fn files(&self) -> &dyn LibraryFiles;
+
+    /// Asks for `kinds` to be found on `item` of `section` — a film, an episode, or every
+    /// episode of a season or a series — and looks at once: what failed is tried again, and
+    /// with `force` what was found already, a marker set by hand aside. Whether the item holds
+    /// anything to look at; never when no detection runs.
+    ///
+    /// # Errors
+    ///
+    /// Storage's failure.
+    async fn detect_markers(
+        &self,
+        section: SectionId,
+        item: RatingKey,
+        kinds: &[DetectionKind],
+        force: bool,
+    ) -> Result<bool, DetectionError>;
 }
 
 /// Runs each scan as a task of the current Tokio runtime, and hands what it found to the
@@ -74,6 +96,8 @@ pub struct BackgroundScans {
     analysis: BackgroundAnalysis,
     /// What a finished scan matches its new items with; `None` when no provider is set up.
     matching: Option<Matching>,
+    /// What finds intros and credits; `None` when nothing does.
+    detection: Option<BackgroundDetection>,
     /// Each running scan's cancel. Its one waiter is the scan's task, so a cancel sent before
     /// the task first waits is kept, not lost.
     running: Arc<Mutex<HashMap<SectionId, Arc<Notify>>>>,
@@ -86,6 +110,7 @@ impl BackgroundScans {
             scanner,
             analysis,
             matching: None,
+            detection: None,
             running: Arc::default(),
             failures: Arc::default(),
         }
@@ -98,6 +123,14 @@ impl BackgroundScans {
     #[must_use]
     pub fn with_matching(mut self, matching: Matching) -> Self {
         self.matching = Some(matching);
+        self
+    }
+
+    /// Finds intros and credits in what was scanned once its files are read. A library being
+    /// walked is not looked at, nor one whose scan was cancelled, until its next scan.
+    #[must_use]
+    pub fn with_detection(mut self, detection: BackgroundDetection) -> Self {
+        self.detection = Some(detection);
         self
     }
 }
@@ -115,8 +148,12 @@ impl ScanControl for BackgroundScans {
             running.insert(section, Arc::clone(&cancel));
         }
         self.analysis.walking(section);
+        if let Some(detection) = &self.detection {
+            detection.walking(section);
+        }
         let scanner = self.scanner.clone();
         let analysis = self.analysis.clone();
+        let detection = self.detection.clone();
         let matching = self.matching.clone();
         let running = Arc::clone(&self.running);
         let failures = Arc::clone(&self.failures);
@@ -126,6 +163,7 @@ impl ScanControl for BackgroundScans {
             let mut finished = Finished {
                 running,
                 analysis: Some(analysis),
+                detection,
                 section,
             };
             tokio::select! {
@@ -160,7 +198,11 @@ impl ScanControl for BackgroundScans {
             }
         };
         let reading = self.analysis.pause(section);
-        scanning || reading
+        let detecting = self
+            .detection
+            .as_ref()
+            .is_some_and(|detection| detection.pause(section));
+        scanning || reading || detecting
     }
 
     fn is_running(&self, section: SectionId) -> bool {
@@ -180,6 +222,9 @@ impl ScanControl for BackgroundScans {
 
     fn forget(&self, section: SectionId) {
         self.analysis.forget(section);
+        if let Some(detection) = &self.detection {
+            detection.forget(section);
+        }
     }
 
     async fn read_now(&self, part: PartId) -> Result<bool, ScanError> {
@@ -194,8 +239,25 @@ impl ScanControl for BackgroundScans {
         })
     }
 
+    fn settings_changed(&self) {
+        self.analysis.settings_changed();
+    }
+
     fn files(&self) -> &dyn LibraryFiles {
         self.scanner.files.as_ref()
+    }
+
+    async fn detect_markers(
+        &self,
+        section: SectionId,
+        item: RatingKey,
+        kinds: &[DetectionKind],
+        force: bool,
+    ) -> Result<bool, DetectionError> {
+        match &self.detection {
+            Some(detection) => detection.request(section, item, kinds, force).await,
+            None => Ok(false),
+        }
     }
 }
 
@@ -255,6 +317,7 @@ struct Finished {
     running: Arc<Mutex<HashMap<SectionId, Arc<Notify>>>>,
     /// Until the walk is over: what it found may then be read, while matching goes on.
     analysis: Option<BackgroundAnalysis>,
+    detection: Option<BackgroundDetection>,
     section: SectionId,
 }
 
@@ -262,6 +325,9 @@ impl Finished {
     fn walked(&mut self) {
         if let Some(analysis) = self.analysis.take() {
             analysis.walked(self.section);
+        }
+        if let Some(detection) = self.detection.take() {
+            detection.walked(self.section);
         }
     }
 }
@@ -289,7 +355,10 @@ mod tests {
     use crate::files::FileLocation;
     use crate::library::SectionKind;
     use crate::scan::walk::tests::{scanner, whole_library, Store, Tree};
-    use crate::scan::{AnalyzeError, MediaAnalyzer};
+    use crate::scan::{
+        AnalysisTools, AnalyzeError, ContentHash, Extraction, MediaAnalyzer, MediaExtractor,
+    };
+    use crate::testing::InMemorySettings;
 
     const FILMS: SectionId = SectionId::new(1);
 
@@ -314,6 +383,50 @@ mod tests {
                 "not run in these tests".to_owned(),
             ))
         }
+
+        async fn fingerprint(
+            &self,
+            _file: &FileLocation,
+            _from_ms: u64,
+            _length_ms: u64,
+        ) -> Result<klapz_scanner::report::Fingerprint, AnalyzeError> {
+            Err(AnalyzeError::Unavailable(
+                "not run in these tests".to_owned(),
+            ))
+        }
+
+        async fn frame_signals(
+            &self,
+            _file: &FileLocation,
+            _from_ms: u64,
+        ) -> Result<klapz_scanner::report::FrameSignals, AnalyzeError> {
+            Err(AnalyzeError::Unavailable(
+                "not run in these tests".to_owned(),
+            ))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl MediaExtractor for Unused {
+        async fn extract_subtitles(
+            &self,
+            _file: &FileLocation,
+            _hash: &ContentHash,
+        ) -> Result<Extraction, AnalyzeError> {
+            Err(AnalyzeError::Unavailable(
+                "not run in these tests".to_owned(),
+            ))
+        }
+
+        async fn generate_preview_thumbnails(
+            &self,
+            _file: &FileLocation,
+            _hash: &ContentHash,
+        ) -> Result<Extraction, AnalyzeError> {
+            Err(AnalyzeError::Unavailable(
+                "not run in these tests".to_owned(),
+            ))
+        }
     }
 
     async fn ended(scans: &BackgroundScans) {
@@ -332,8 +445,11 @@ mod tests {
             Arc::clone(&scanner.store),
             Arc::clone(&scanner.library),
             Arc::clone(&scanner.files),
-            Arc::new(Unused),
-            1,
+            AnalysisTools {
+                analyzer: Arc::new(Unused),
+                extractor: Arc::new(Unused),
+                settings: Arc::new(InMemorySettings::default()),
+            },
         );
         BackgroundScans::new(scanner, analysis)
     }

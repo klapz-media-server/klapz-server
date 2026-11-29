@@ -803,6 +803,32 @@ impl Mutation {
         crate::settings::update_server_settings(context, input).await
     }
 
+    /// Changes the values one library holds in place of the server's, all of them or none:
+    /// one refused, nothing changes. A null value makes the library follow the server again.
+    /// Only a setting whose `ServerSetting.perLibrary` is true is taken. For the server's
+    /// owners only.
+    async fn update_library_settings(
+        &self,
+        context: &Context<'_>,
+        #[graphql(desc = "The library and the settings to change.")]
+        input: crate::settings::UpdateLibrarySettingsInput,
+    ) -> Result<crate::settings::UpdateLibrarySettingsPayload> {
+        crate::settings::update_library_settings(context, input).await
+    }
+
+    /// Asks for the intros or credits of a film, an episode, a season or a series to be
+    /// found again, in the background: what failed is tried again, and with `force` what was
+    /// found already, a marker set by hand aside. For the library's admins and the owners,
+    /// while the library's `markers.*.enabled` setting allows it (its own, else the server's).
+    async fn detect_markers(
+        &self,
+        context: &Context<'_>,
+        #[graphql(desc = "The item, and what to look for.")]
+        input: crate::detection::DetectMarkersInput,
+    ) -> Result<crate::detection::DetectMarkersPayload> {
+        crate::detection::detect(context, input).await
+    }
+
     /// Gives a user a role on a library, replacing the one it had. For the server's owners
     /// only.
     async fn set_library_permission(
@@ -837,8 +863,9 @@ impl Mutation {
 
     /// Connects a user through an extension, or switches its connection back on, keeping the
     /// identifier clients recognize. No token comes of it: Plex's clients present the one
-    /// plex.tv hands them once the user paired, Jellyfin's sign in with the user's password.
-    /// For the server's owners; through Jellyfin, for the user itself too.
+    /// plex.tv hands them once the user paired, Jellyfin's sign in with the user's password,
+    /// MCP's through OAuth, which connects the user approving one. For the server's owners;
+    /// through Jellyfin and MCP, for the user itself too.
     async fn connect_extension(
         &self,
         context: &Context<'_>,
@@ -964,6 +991,51 @@ impl Mutation {
         input: crate::account::ExtensionSignInInput,
     ) -> Result<crate::account::ExtensionSignInPayload> {
         crate::account::sign_in_through_extension(context, input).await
+    }
+
+    /// Registers an MCP client for OAuth (RFC 7591), what `/oauth/register` binds onto. Stores
+    /// nothing: the identifier carries the registration. Open to anyone.
+    async fn register_mcp_client(
+        &self,
+        context: &Context<'_>,
+        #[graphql(desc = "The client's name and redirect URIs.")]
+        input: crate::mcp_oauth::RegisterMcpClientInput,
+    ) -> Result<crate::mcp_oauth::RegisterMcpClientPayload> {
+        crate::mcp_oauth::register_mcp_client(context, input)
+    }
+
+    /// Approves an MCP client's OAuth request for the caller, switching the caller's MCP
+    /// connection on: answers where to send the browser, the client's redirect URI with a code
+    /// good once for a minute. PKCE with `S256` is required.
+    async fn approve_mcp_client(
+        &self,
+        context: &Context<'_>,
+        #[graphql(desc = "The authorization request's parameters.")]
+        input: crate::mcp_oauth::AnswerMcpClientInput,
+    ) -> Result<crate::mcp_oauth::AnswerMcpClientPayload> {
+        crate::mcp_oauth::approve_mcp_client(context, input).await
+    }
+
+    /// Declines an MCP client's OAuth request: answers where to send the browser, the
+    /// client's redirect URI with `access_denied`.
+    async fn decline_mcp_client(
+        &self,
+        context: &Context<'_>,
+        #[graphql(desc = "The authorization request's parameters.")]
+        input: crate::mcp_oauth::AnswerMcpClientInput,
+    ) -> Result<crate::mcp_oauth::AnswerMcpClientPayload> {
+        crate::mcp_oauth::decline_mcp_client(context, input)
+    }
+
+    /// Exchanges an approval's code, or a refresh token, for an access token to `/mcp` and the
+    /// next refresh token: what `/oauth/token` binds onto. Every exchange replaces the refresh
+    /// token, and one presented again after being replaced revokes its grant. Open to anyone.
+    async fn exchange_mcp_token(
+        &self,
+        context: &Context<'_>,
+        #[graphql(desc = "The token request.")] input: crate::mcp_oauth::ExchangeMcpTokenInput,
+    ) -> Result<crate::mcp_oauth::ExchangeMcpTokenPayload> {
+        crate::mcp_oauth::exchange_mcp_token(context, input).await
     }
 
     /// Signs a device out of an extension: its token opens nothing more. Only the caller's own

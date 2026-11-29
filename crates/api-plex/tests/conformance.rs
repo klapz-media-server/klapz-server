@@ -3,7 +3,7 @@
 //! These drive the real router with real requests and assert what a client actually reads:
 //! the status, the negotiated content type, and the exact encoding of each field. The
 //! expectations come from captures against a reference server (1.43.5), recorded in
-//! `docs/wire-format.md`.
+//! `docs/plex/wire-format.md`.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -44,7 +44,7 @@ fn section_with_uuid(
         kind,
         title: title.to_owned(),
         title_sort: None,
-        language: "fr-FR".to_owned(),
+        language: klapz_core::language::LanguageTag::parse("fr-FR").unwrap(),
         uuid: uuid.to_owned(),
         created_at: 1_477_835_115,
         updated_at: 1_792_916_300,
@@ -482,7 +482,7 @@ fn avatar_audio() -> MediaStream {
         position: 1,
         codec: Some("dca".to_owned()),
         // The source stores BCP 47 tags.
-        language: Some("fr".to_owned()),
+        language: klapz_core::language::LanguageTag::parse("fr"),
         channels: Some(6),
         bitrate: Some(1_536_000),
         is_default: true,
@@ -2117,7 +2117,7 @@ async fn a_stranger_sees_the_server_published_at_the_address_it_used() {
 }
 
 #[tokio::test]
-async fn only_a_librarys_admin_gets_past_changing_it() {
+async fn only_an_owner_gets_past_changing_it() {
     let change = |user_role: LibraryRole, section: i64| async move {
         app_as_user(1, user_role)
             .oneshot(
@@ -2131,12 +2131,21 @@ async fn only_a_librarys_admin_gets_past_changing_it() {
             .unwrap()
             .status()
     };
-    assert_eq!(
-        change(LibraryRole::Admin, 4).await,
-        StatusCode::NOT_IMPLEMENTED
-    );
+    // A library's settings are the server's owners': even its admin is told it does not exist.
+    assert_eq!(change(LibraryRole::Admin, 4).await, StatusCode::NOT_FOUND);
     assert_eq!(change(LibraryRole::Viewer, 4).await, StatusCode::NOT_FOUND);
-    assert_eq!(change(LibraryRole::Admin, 5).await, StatusCode::NOT_FOUND);
+    let owned = app()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/library/sections/4/prefs")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(owned, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -2770,11 +2779,85 @@ async fn a_library_publishes_the_settings_a_client_reads() {
     assert_eq!(status, StatusCode::OK);
     let body: serde_json::Value = serde_json::from_str(&body).expect("json");
     let settings = &body["MediaContainer"]["Setting"];
-    assert_eq!(body["MediaContainer"]["size"], 2);
+    assert_eq!(body["MediaContainer"]["size"], 3);
     assert_eq!(settings[0]["id"], "hidden");
     assert_eq!(settings[0]["value"], "0");
     assert_eq!(settings[1]["id"], "includeAdultContent");
     assert_eq!(settings[1]["value"], "false");
+    // A film library detects credits, and has no intro to detect.
+    assert_eq!(settings[2]["id"], "enableCreditsMarkerGeneration");
+    assert_eq!(settings[2]["type"], "bool");
+    assert_eq!(settings[2]["value"], "true");
+}
+
+#[tokio::test]
+async fn an_owner_turns_a_librarys_credits_detection_off_and_nothing_else() {
+    let app = app();
+    let off = put_on(
+        &app,
+        "/library/sections/4/prefs?enableCreditsMarkerGeneration=0&hidden=0",
+    );
+    assert_eq!(off.await.0, StatusCode::OK);
+    let (_, body) = get_from(
+        app.clone(),
+        "/library/sections/4/prefs",
+        Some("application/json"),
+    )
+    .await;
+    let body: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(body["MediaContainer"]["Setting"][2]["value"], "false");
+
+    let refused = put_on(
+        &app,
+        "/library/sections/4/prefs?enableCreditsMarkerGeneration=1&scanner=x",
+    );
+    assert_eq!(refused.await.0, StatusCode::NOT_IMPLEMENTED);
+    let unread = put_on(
+        &app,
+        "/library/sections/4/prefs?enableCreditsMarkerGeneration=maybe",
+    );
+    assert_eq!(unread.await.0, StatusCode::BAD_REQUEST);
+    let (_, body) = get_from(app, "/library/sections/4/prefs", Some("application/json")).await;
+    let body: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(body["MediaContainer"]["Setting"][2]["value"], "false");
+}
+
+#[tokio::test]
+async fn intros_are_detected_on_a_season_and_credits_on_anything_played() {
+    let app = items_app();
+    // As measured on the reference: one episode's intro is not looked for.
+    assert_eq!(
+        put_status(&app, "/library/metadata/202/intro").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        put_status(&app, "/library/metadata/201/intro?force=1")
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        put_status(&app, "/library/metadata/200/intro").await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        put_status(&app, "/library/metadata/100/intro").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        put_status(&app, "/library/metadata/202/credits").await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        put_status(&app, "/library/metadata/100/credits?force=1&manual=1")
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        put_status(&app, "/library/metadata/999/credits").await.0,
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]
@@ -5714,6 +5797,11 @@ fn chapters_app() -> axum::Router {
         start_ms,
         end_ms,
         title: title.map(str::to_owned),
+        // Another language's title, which Plex's one `tag` never shows.
+        titles: vec![klapz_core::chapter::ChapterTitle {
+            language: "de".to_owned(),
+            title: "Kapitel".to_owned(),
+        }],
         image_version: (item == 51_797).then(|| MediaId::new(109_578)),
         stated: klapz_core::chapter::StatedChapter::default(),
     };
