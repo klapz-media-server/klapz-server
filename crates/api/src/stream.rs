@@ -183,8 +183,9 @@ pub struct StartStreamInput {
     /// `vp9`, `av1`): video in another is re-encoded. Left out, any the protocol carries is sent
     /// as it is, for a player that asks for a copy only of what it decodes.
     pub video_codecs: Option<Vec<String>>,
-    /// The player displays HDR (PQ, HLG): HDR video reaches it as it is. Left false, HDR video
-    /// is converted and tone-mapped to SDR for it, unless an owner turned that off
+    /// The player displays HDR (PQ, HLG): a copy of HDR video may reach it as it is. Left
+    /// false, HDR video is never copied for it. Either way an encode of HDR video is tone-mapped
+    /// to SDR, being H.264 8-bit, unless an owner turned that off
     /// (`transcoder.tone_mapping.enabled`).
     #[graphql(default)]
     pub hdr: bool,

@@ -30,7 +30,7 @@ pub enum ServerSettingKind {
     /// `optional`.
     Integer,
     /// A number between `decimalMinimum` and `decimalMaximum`, both included, written in
-    /// decimal without exponent: `0`, `0.5`. Empty for none when `allowsEmpty` / `optional`.
+    /// decimal without exponent: `0`, `0.5`. Empty for none when `optional`.
     Decimal,
     /// `true` or `false`.
     Boolean,
@@ -127,11 +127,6 @@ impl ServerSettingObject {
     /// Whether it takes the empty value, for none: an `ADDRESS` always, an `INTEGER` such as
     /// `transcoder.h264.crf` when declared so, and some `DECIMAL`s.
     async fn optional(&self) -> bool {
-        self.0.definition.kind.allows_empty()
-    }
-
-    /// Whether the empty value is one it takes, meaning none: same as `optional`.
-    async fn allows_empty(&self) -> bool {
         self.0.definition.kind.allows_empty()
     }
 

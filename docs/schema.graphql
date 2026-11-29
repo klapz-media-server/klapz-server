@@ -11425,10 +11425,6 @@ type ServerSetting {
 	"""
 	optional: Boolean!
 	"""
-	Whether the empty value is one it takes, meaning none: same as `optional`.
-	"""
-	allowsEmpty: Boolean!
-	"""
 	Tuning most owners never need, which a client shows only when asked; its default is
 	the recommended value.
 	"""
@@ -11534,7 +11530,7 @@ enum ServerSettingKind {
 	INTEGER
 	"""
 	A number between `decimalMinimum` and `decimalMaximum`, both included, written in
-	decimal without exponent: `0`, `0.5`. Empty for none when `allowsEmpty` / `optional`.
+	decimal without exponent: `0`, `0.5`. Empty for none when `optional`.
 	"""
 	DECIMAL
 	"""
@@ -12543,8 +12539,9 @@ input StartStreamInput {
 	"""
 	videoCodecs: [String!]
 	"""
-	The player displays HDR (PQ, HLG): HDR video reaches it as it is. Left false, HDR video
-	is converted and tone-mapped to SDR for it, unless an owner turned that off
+	The player displays HDR (PQ, HLG): a copy of HDR video may reach it as it is. Left
+	false, HDR video is never copied for it. Either way an encode of HDR video is tone-mapped
+	to SDR, being H.264 8-bit, unless an owner turned that off
 	(`transcoder.tone_mapping.enabled`).
 	"""
 	hdr: Boolean! = false

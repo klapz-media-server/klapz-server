@@ -79,7 +79,7 @@ query Settings($namespace: String) {
     settings(namespace: $namespace) {
       nodes {
         key kind value defaultValue isDefault choices minimum maximum decimalMinimum
-        decimalMaximum optional allowsEmpty advanced updatedAt
+        decimalMaximum optional advanced updatedAt
         updatedBy { username }
       }
     }
@@ -126,7 +126,6 @@ async fn a_decimal_setting_states_its_bounds_and_whether_it_may_be_empty() {
             "decimalMinimum": 0.0,
             "decimalMaximum": 100.0,
             "optional": true,
-            "allowsEmpty": true,
             "advanced": true,
             "updatedAt": null,
             "updatedBy": null,
@@ -161,7 +160,6 @@ async fn an_h264_setting_states_its_kind_bounds_and_optional() {
             "decimalMinimum": null,
             "decimalMaximum": null,
             "optional": true,
-            "allowsEmpty": true,
             "advanced": false,
             "updatedAt": null,
             "updatedBy": null,
@@ -180,7 +178,6 @@ async fn an_h264_setting_states_its_kind_bounds_and_optional() {
             "decimalMinimum": null,
             "decimalMaximum": null,
             "optional": false,
-            "allowsEmpty": false,
             "advanced": false,
             "updatedAt": null,
             "updatedBy": null,
