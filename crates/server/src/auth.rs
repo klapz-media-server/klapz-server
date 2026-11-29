@@ -14,7 +14,9 @@
 //!
 //! The Jellyfin surface, below its own base path, takes Jellyfin tokens and nothing else: only
 //! a user connected through the Jellyfin extension reaches it, whatever else it holds. Its
-//! clients carry the token in their own headers, which `klapz-api-jellyfin` reads.
+//! clients carry the token in their own headers, which `klapz-api-jellyfin` reads. The MCP
+//! surface likewise takes its OAuth access tokens alone, as `Authorization: Bearer`, and its
+//! OAuth endpoints are open.
 
 use std::sync::Arc;
 
@@ -120,6 +122,26 @@ impl Access {
             Ok(grant) => grant.map(klapz_core::access::Grant::into_principal),
             Err(error) => {
                 tracing::warn!(%error, "could not look a token up");
+                None
+            }
+        }
+    }
+
+    /// Who an MCP access token belongs to: the user of the grant it was issued under, while
+    /// the grant stands.
+    async fn mcp_token_of(&self, token: &str) -> Option<Principal> {
+        let key = self.sessions.as_ref()?;
+        match klapz_core::oauth::grant_of_access(
+            self.users.as_ref(),
+            key,
+            token,
+            klapz_core::now_epoch(),
+        )
+        .await
+        {
+            Ok(grant) => grant.map(klapz_core::access::Grant::into_principal),
+            Err(error) => {
+                tracing::warn!(%error, "could not look an MCP token up");
                 None
             }
         }
@@ -240,6 +262,24 @@ pub async fn require_token(
             // Bare, as the reference refuses.
             None => StatusCode::UNAUTHORIZED.into_response(),
         };
+    }
+    // An MCP client presents the access token OAuth gave it, and nothing else opens the
+    // surface: not a session, which a browser holds, nor a Plex token.
+    if path == klapz_api_mcp::PATH {
+        let token = bearer_token(&request).map(str::to_owned);
+        let caller = match token {
+            Some(token) => access.mcp_token_of(&token).await,
+            None => None,
+        };
+        let Some(principal) = caller else {
+            return klapz_api_mcp::unauthorized(request.headers());
+        };
+        request.extensions_mut().insert(principal);
+        return next.run(request).await;
+    }
+    // Where an MCP client learns how to sign in, and does: before it holds a token.
+    if klapz_api_mcp::is_public(path) {
+        return next.run(request).await;
     }
     // The web client is public on the reference too: it has to load before it can sign in.
     if crate::web::is_client_path(path) || is_transcoder_callback(path) || is_native_stream(path) {
@@ -815,6 +855,107 @@ mod tests {
             alice,
             bob: alice,
         }
+    }
+
+    /// `alice`, an active user that approved an MCP client through OAuth, and that client's
+    /// access token; the routes answer who is asking.
+    async fn mcp_fixture() -> (Router, Arc<SessionKey>, klapz_core::UserId, String) {
+        use klapz_core::oauth::{redeem_code, Approval, AuthorizationCodes, CodeExchange};
+        let users = Arc::new(InMemoryAccess::default());
+        let alice = users.add_user("alice", ServerRole::User).unwrap().id;
+        users
+            .connect_extension(alice, Protocol::Mcp, "mcp", 0)
+            .await
+            .unwrap();
+        let key = Arc::new(SessionKey::generate());
+        let codes = AuthorizationCodes::default();
+        let now = klapz_core::now_epoch();
+        let code = codes.issue(
+            Approval {
+                user: alice,
+                client_id: "client".to_owned(),
+                client_name: "Claude".to_owned(),
+                redirect_uri: "https://claude.ai/cb".to_owned(),
+                // RFC 7636, appendix B.
+                code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".to_owned(),
+            },
+            now,
+        );
+        let tokens = redeem_code(
+            users.as_ref(),
+            &key,
+            &codes,
+            CodeExchange {
+                code: &code,
+                code_verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+                client_id: "client",
+                redirect_uri: "https://claude.ai/cb",
+            },
+            now,
+        )
+        .await
+        .unwrap();
+        let access = Arc::new(Access::new(users).with_sessions(Arc::clone(&key)));
+        let app = Router::new()
+            .route("/library/sections", get(whoami))
+            .route(klapz_api_mcp::PATH, get(whoami))
+            .route("/oauth/token", get(whoami))
+            .layer(axum::middleware::from_fn_with_state(access, require_token));
+        (app, key, alice, tokens.access_token)
+    }
+
+    #[tokio::test]
+    async fn the_mcp_surface_takes_an_oauth_access_token_and_nothing_else() {
+        let (app, key, alice, token) = mcp_fixture().await;
+        assert_eq!(
+            send(
+                app.clone(),
+                Request::builder()
+                    .uri(klapz_api_mcp::PATH)
+                    .header("Authorization", format!("Bearer {token}")),
+            )
+            .await,
+            (StatusCode::OK, "alice".to_owned())
+        );
+        let session = key.issue(alice, klapz_core::now_epoch()).unwrap();
+        for request in [
+            Request::builder(),
+            Request::builder().header("Authorization", format!("Bearer {session}")),
+            Request::builder().header("Cookie", cookie(&session)),
+            Request::builder().header("X-Plex-Token", TOKEN),
+            Request::builder().header("Authorization", "Bearer not-a-token"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    request
+                        .uri(klapz_api_mcp::PATH)
+                        .header("Host", "media.example.org")
+                        .header("X-Forwarded-Proto", "https")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                response.headers()["www-authenticate"],
+                r#"Bearer resource_metadata="https://media.example.org/.well-known/oauth-protected-resource/mcp""#
+            );
+        }
+        // An MCP token opens no other surface, and the token endpoint needs none.
+        let (status, _) = send(
+            app.clone(),
+            Request::builder()
+                .uri("/library/sections")
+                .header("Authorization", format!("Bearer {token}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            send(app, Request::builder().uri("/oauth/token")).await,
+            (StatusCode::OK, "anonymous".to_owned())
+        );
     }
 
     fn jellyfin_header(token: &str) -> String {

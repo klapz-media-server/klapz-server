@@ -2,8 +2,8 @@
 
 use klapz_core::access::{
     AccessError, AccessRepository, AccountLink, Extension, ExtensionDevice, Grant,
-    LibraryPermission, LibraryRole, Login, NewUser, RemoteAccount, ServerRole, SignedInDevice,
-    User, UserExtension,
+    LibraryPermission, LibraryRole, Login, NewUser, RemoteAccount, Rotation, ServerRole,
+    SignedInDevice, User, UserExtension,
 };
 use klapz_core::page::{Page, Window};
 use klapz_core::{SectionId, UserId};
@@ -122,6 +122,7 @@ const fn extension_name(extension: Extension) -> &'static str {
     match extension {
         Extension::Plex => "plex",
         Extension::Jellyfin => "jellyfin",
+        Extension::Mcp => "mcp",
     }
 }
 
@@ -129,6 +130,7 @@ fn extension_of(name: &str) -> Option<Extension> {
     match name {
         "plex" => Some(Extension::Plex),
         "jellyfin" => Some(Extension::Jellyfin),
+        "mcp" => Some(Extension::Mcp),
         _ => None,
     }
 }
@@ -609,6 +611,8 @@ impl AccessRepository for SqlAccessRepository {
             client: ActiveValue::Set(device.client.clone()),
             client_version: ActiveValue::Set(device.client_version.clone()),
             token_digest: ActiveValue::Set(token_digest.to_owned()),
+            client_digest: ActiveValue::Set(None),
+            previous_token_digest: ActiveValue::Set(None),
             created_at: ActiveValue::Set(now),
             updated_at: ActiveValue::Set(now),
         };
@@ -632,6 +636,139 @@ impl AccessRepository for SqlAccessRepository {
             .await
             .map_err(storage)?;
         Ok(())
+    }
+
+    async fn open_grant(
+        &self,
+        user: UserId,
+        extension: Extension,
+        device: &ExtensionDevice,
+        client_digest: &str,
+        token_digest: &str,
+        now: i64,
+    ) -> Result<(), AccessError> {
+        let connected = self
+            .connection(user, extension)
+            .await?
+            .is_some_and(|connection| connection.enabled);
+        if !connected {
+            return Err(AccessError::NotConnected);
+        }
+        // A grant's device id is drawn fresh: it never meets an existing one.
+        let row = extension_device::ActiveModel {
+            id: ActiveValue::NotSet,
+            user_id: ActiveValue::Set(user.get()),
+            extension: ActiveValue::Set(extension_name(extension).to_owned()),
+            device_id: ActiveValue::Set(device.id.clone()),
+            device_name: ActiveValue::Set(device.name.clone()),
+            client: ActiveValue::Set(device.client.clone()),
+            client_version: ActiveValue::Set(device.client_version.clone()),
+            token_digest: ActiveValue::Set(token_digest.to_owned()),
+            client_digest: ActiveValue::Set(Some(client_digest.to_owned())),
+            previous_token_digest: ActiveValue::Set(None),
+            created_at: ActiveValue::Set(now),
+            updated_at: ActiveValue::Set(now),
+        };
+        extension_device::Entity::insert(row)
+            .exec(&self.connection)
+            .await
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    async fn rotate_grant(
+        &self,
+        extension: Extension,
+        client_digest: &str,
+        token_digest: &str,
+        replacement_digest: &str,
+        issued_after: i64,
+        now: i64,
+    ) -> Result<Rotation, AccessError> {
+        let extension = extension_name(extension);
+        let transaction = self.connection.begin().await.map_err(storage)?;
+        let current = extension_device::Entity::find()
+            .filter(extension_device::Column::Extension.eq(extension))
+            .filter(extension_device::Column::TokenDigest.eq(token_digest))
+            .filter(extension_device::Column::ClientDigest.eq(client_digest))
+            .one(&transaction)
+            .await
+            .map_err(storage)?;
+        let rotation = if let Some(device) = current {
+            if device.updated_at < issued_after {
+                extension_device::Entity::delete_by_id(device.id)
+                    .exec(&transaction)
+                    .await
+                    .map_err(storage)?;
+                Rotation::Unknown
+            } else {
+                // Conditional on the token still being the one read, so that two requests
+                // spending it at once cannot both succeed.
+                let updated = extension_device::Entity::update_many()
+                    .col_expr(
+                        extension_device::Column::TokenDigest,
+                        replacement_digest.into(),
+                    )
+                    .col_expr(
+                        extension_device::Column::PreviousTokenDigest,
+                        token_digest.into(),
+                    )
+                    .col_expr(extension_device::Column::UpdatedAt, now.into())
+                    .filter(extension_device::Column::Id.eq(device.id))
+                    .filter(extension_device::Column::TokenDigest.eq(token_digest))
+                    .exec(&transaction)
+                    .await
+                    .map_err(storage)?;
+                if updated.rows_affected == 1 {
+                    Rotation::Rotated {
+                        user: UserId::new(device.user_id),
+                        grant: device.device_id,
+                    }
+                } else {
+                    Rotation::Unknown
+                }
+            }
+        } else {
+            let spent = extension_device::Entity::delete_many()
+                .filter(extension_device::Column::Extension.eq(extension))
+                .filter(extension_device::Column::PreviousTokenDigest.eq(token_digest))
+                .exec(&transaction)
+                .await
+                .map_err(storage)?;
+            if spent.rows_affected > 0 {
+                Rotation::Reused
+            } else {
+                Rotation::Unknown
+            }
+        };
+        transaction.commit().await.map_err(storage)?;
+        Ok(rotation)
+    }
+
+    async fn device_grant(
+        &self,
+        extension: Extension,
+        user: UserId,
+        device_id: &str,
+    ) -> Result<Option<Grant>, AccessError> {
+        let device = extension_device::Entity::find()
+            .filter(extension_device::Column::UserId.eq(user.get()))
+            .filter(extension_device::Column::Extension.eq(extension_name(extension)))
+            .filter(extension_device::Column::DeviceId.eq(device_id))
+            .one(&self.connection)
+            .await
+            .map_err(storage)?;
+        if device.is_none() {
+            return Ok(None);
+        }
+        match self
+            .connection(user, extension)
+            .await?
+            .filter(|connection| connection.enabled)
+        {
+            Some(connection) => self.grant_of(connection).await,
+            None => Ok(None),
+        }
     }
 
     async fn revoke_device_token(

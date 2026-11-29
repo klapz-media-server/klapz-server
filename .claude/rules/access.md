@@ -31,7 +31,7 @@ Our own model; Plex's sharing model (accounts table, home/restricted flags,
 
 - `users` (unique lower-case `username`: 3–32 of `a-z0-9._-`, starting alphanumeric, no `@`;
   optional unique `email`; role `owner` or `user`), `library_permission` (`viewer` or `admin` on
-  one library), `user_extension` (one protocol, `plex` or `jellyfin`, with its external id and
+  one library), `user_extension` (one protocol, `plex`, `jellyfin` or `mcp`, with its external id and
   on/off). **A connection has no token of its own.**
 - An owner reaches every library as admin (`LibraryAccess::All`) and manages users, roles,
   permissions, activation, extensions, sessions. `setUserRole` is owners-only.
@@ -46,7 +46,8 @@ Our own model; Plex's sharing model (accounts table, home/restricted flags,
 ## Transport (`server::auth`)
 
 - Every request is a user's: a plex.tv token resolved through `extension_account`, a Jellyfin
-  device token (below `/jellyfin` only), or a session. No operator, no admin token, no trusted
+  device token (below `/jellyfin` only), an MCP OAuth access token (`/mcp` only, see
+  `mcp-adapter`), or a session. No operator, no admin token, no trusted
   network. Precedence: Plex token, bearer, cookie.
 - Sessions: HS256 JWT (`KLAPZ_SESSION_SECRET`, ≥ 32 bytes) in `klapz_session`, `HttpOnly;
   SameSite=Lax`, `Secure` unless `KLAPZ_INSECURE_COOKIES=1`, 30 days, nothing stored; the user's
@@ -69,7 +70,7 @@ Our own model; Plex's sharing model (accounts table, home/restricted flags,
 ## Pairing and extensions
 
 `pairExtension`, `moveExtension`, `unpairExtension` are open to owners and the user named;
-switching Plex on/off stays the owners'; Jellyfin's the user switches itself
+switching Plex on/off stays the owners'; Jellyfin's and MCP's the user switches itself
 (`Extension::connected_by_its_user`). plex.tv is reached only through the `AccountDirectory`
 port (`api-plex::plex_tv`). The account token is stored in clear (the server must present it);
 addresses are republished at startup and hourly.

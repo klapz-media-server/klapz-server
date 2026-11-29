@@ -79,13 +79,13 @@
             },
             {
               "name": "NOT_CONNECTED",
-              "description": "The password is right, but the user is not connected through this extension, or its\nconnection is off.",
+              "description": "The user is not connected through this extension, or its connection is off. For a\nsign-in, the password was right.",
               "isDeprecated": false,
               "deprecationReason": null
             },
             {
               "name": "NO_PASSWORD_SIGN_IN",
-              "description": "The extension's clients do not sign in with a password: Plex's are handed a token.",
+              "description": "The extension's clients do not sign in with a password: Plex's are handed a token,\nMCP's are signed in through OAuth.",
               "isDeprecated": false,
               "deprecationReason": null
             },
@@ -719,6 +719,144 @@
                     "ofType": {
                       "kind": "OBJECT",
                       "name": "PlaylistUserError",
+                      "ofType": null
+                    }
+                  }
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "inputFields": null,
+          "interfaces": [],
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
+          "kind": "INPUT_OBJECT",
+          "name": "AnswerMcpClientInput",
+          "description": "The caller's answer to a client asking for access, with the authorization request's own\nparameters.",
+          "fields": null,
+          "inputFields": [
+            {
+              "name": "clientMutationId",
+              "description": "Echoed back in the payload, for the client to match the two.",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "defaultValue": null
+            },
+            {
+              "name": "clientId",
+              "description": "The request's `client_id`.",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "defaultValue": null
+            },
+            {
+              "name": "redirectUri",
+              "description": "The request's `redirect_uri`.",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "defaultValue": null
+            },
+            {
+              "name": "state",
+              "description": "The request's `state`, handed back to the client as it came.",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "defaultValue": null
+            },
+            {
+              "name": "codeChallenge",
+              "description": "The request's `code_challenge`. Required to approve.",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "defaultValue": null
+            },
+            {
+              "name": "codeChallengeMethod",
+              "description": "The request's `code_challenge_method`: `S256`, the one accepted.",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "defaultValue": null
+            }
+          ],
+          "interfaces": null,
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
+          "kind": "OBJECT",
+          "name": "AnswerMcpClientPayload",
+          "description": "Where the caller's browser goes next.",
+          "fields": [
+            {
+              "name": "clientMutationId",
+              "description": "The value the input carried.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "redirectTo",
+              "description": "The client's redirect URI with the code, or with the refusal: what to open. Null when\nnothing may be sent to it.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "userErrors",
+              "description": "Why nothing may be sent. Empty when something is.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "LIST",
+                  "name": null,
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "OBJECT",
+                      "name": "McpAuthorizationError",
                       "ofType": null
                     }
                   }
@@ -5983,6 +6121,166 @@
           "possibleTypes": null
         },
         {
+          "kind": "INPUT_OBJECT",
+          "name": "ExchangeMcpTokenInput",
+          "description": "A token request, as the token endpoint receives it.",
+          "fields": null,
+          "inputFields": [
+            {
+              "name": "clientMutationId",
+              "description": "Echoed back in the payload, for the client to match the two.",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "defaultValue": null
+            },
+            {
+              "name": "grantType",
+              "description": "How the client asks.",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "ENUM",
+                  "name": "McpGrantType",
+                  "ofType": null
+                }
+              },
+              "defaultValue": null
+            },
+            {
+              "name": "clientId",
+              "description": "The client's identifier, as `registerMcpClient` gave it.",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "defaultValue": null
+            },
+            {
+              "name": "code",
+              "description": "For a code: the code.",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "defaultValue": null
+            },
+            {
+              "name": "codeVerifier",
+              "description": "For a code: the verifier of the challenge the approval was asked with.",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "defaultValue": null
+            },
+            {
+              "name": "redirectUri",
+              "description": "For a code: the redirect URI the approval was asked with.",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "defaultValue": null
+            },
+            {
+              "name": "refreshToken",
+              "description": "For a refresh: the refresh token.",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "defaultValue": null
+            }
+          ],
+          "interfaces": null,
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
+          "kind": "OBJECT",
+          "name": "ExchangeMcpTokenPayload",
+          "description": "What `exchangeMcpToken` did. Either the tokens or `error`.",
+          "fields": [
+            {
+              "name": "clientMutationId",
+              "description": "The value the input carried.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "accessToken",
+              "description": "What `/mcp` takes as `Authorization: Bearer`, good for `expiresIn` seconds.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "refreshToken",
+              "description": "What buys the next pair, once: it is replaced by every exchange.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "expiresIn",
+              "description": "How long the access token is good, in seconds.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "Int",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "error",
+              "description": "Why no token was given.",
+              "args": [],
+              "type": {
+                "kind": "ENUM",
+                "name": "McpTokenErrorCode",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "inputFields": null,
+          "interfaces": [],
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
           "kind": "OBJECT",
           "name": "ExtensionCredentials",
           "description": null,
@@ -6307,6 +6605,12 @@
             {
               "name": "JELLYFIN",
               "description": "The Jellyfin server API.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "MCP",
+              "description": "The Model Context Protocol, at `/mcp`: an assistant's client reading the schema and\nrunning queries and mutations as the user, signed in through OAuth.",
               "isDeprecated": false,
               "deprecationReason": null
             }
@@ -16712,6 +17016,197 @@
         },
         {
           "kind": "OBJECT",
+          "name": "McpAuthorizationError",
+          "description": "A problem with what was asked.",
+          "fields": [
+            {
+              "name": "field",
+              "description": "The input field at fault, as a path from the input's root.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "LIST",
+                  "name": null,
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "SCALAR",
+                      "name": "String",
+                      "ofType": null
+                    }
+                  }
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "message",
+              "description": "What went wrong, for a person.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "code",
+              "description": "What went wrong, for a program.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "ENUM",
+                  "name": "McpAuthorizationErrorCode",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "inputFields": null,
+          "interfaces": [],
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
+          "kind": "ENUM",
+          "name": "McpAuthorizationErrorCode",
+          "description": "Why an MCP client's registration or approval was refused.",
+          "fields": null,
+          "inputFields": null,
+          "interfaces": null,
+          "enumValues": [
+            {
+              "name": "INVALID_CLIENT",
+              "description": "No client has this `clientId`, or it registered no such redirect URI. Nothing may be\nsent to that address.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "INVALID_REDIRECT_URI",
+              "description": "A redirect URI is neither https nor on the loopback, or holds a fragment.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "REDIRECT_URI_COUNT",
+              "description": "A client registers 1 to 8 redirect URIs.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "INVALID_CHALLENGE",
+              "description": "PKCE is required, with `S256` and a challenge of 43 base64url characters.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "possibleTypes": null
+        },
+        {
+          "kind": "OBJECT",
+          "name": "McpClient",
+          "description": null,
+          "fields": [
+            {
+              "name": "name",
+              "description": "The name the client registered under. Chosen by the client: show it beside\n`redirectHost`, which says where the approval goes.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "redirectHost",
+              "description": "The host the approval is sent back to: `claude.ai`, or `localhost` for an application\nof this machine.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "inputFields": null,
+          "interfaces": [],
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
+          "kind": "ENUM",
+          "name": "McpGrantType",
+          "description": "How a client asks for tokens.",
+          "fields": null,
+          "inputFields": null,
+          "interfaces": null,
+          "enumValues": [
+            {
+              "name": "AUTHORIZATION_CODE",
+              "description": "A code from an approval, with its PKCE verifier.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "REFRESH_TOKEN",
+              "description": "A refresh token, which is replaced.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "possibleTypes": null
+        },
+        {
+          "kind": "ENUM",
+          "name": "McpTokenErrorCode",
+          "description": "Why a token request was refused, as RFC 6749 names it.",
+          "fields": null,
+          "inputFields": null,
+          "interfaces": null,
+          "enumValues": [
+            {
+              "name": "INVALID_REQUEST",
+              "description": "A parameter is missing.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "INVALID_GRANT",
+              "description": "The code or refresh token is unknown, used, expired, revoked or another client's, or\nthe verifier does not answer the challenge.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "possibleTypes": null
+        },
+        {
+          "kind": "OBJECT",
           "name": "MediaFile",
           "description": null,
           "fields": [
@@ -20220,7 +20715,7 @@
             },
             {
               "name": "connectExtension",
-              "description": "Connects a user through an extension, or switches its connection back on, keeping the\nidentifier clients recognize. No token comes of it: Plex's clients present the one\nplex.tv hands them once the user paired, Jellyfin's sign in with the user's password.\nFor the server's owners; through Jellyfin, for the user itself too.",
+              "description": "Connects a user through an extension, or switches its connection back on, keeping the\nidentifier clients recognize. No token comes of it: Plex's clients present the one\nplex.tv hands them once the user paired, Jellyfin's sign in with the user's password,\nMCP's through OAuth, which connects the user approving one. For the server's owners;\nthrough Jellyfin and MCP, for the user itself too.",
               "args": [
                 {
                   "name": "userId",
@@ -20594,6 +21089,130 @@
                 "ofType": {
                   "kind": "OBJECT",
                   "name": "ExtensionSignInPayload",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "registerMcpClient",
+              "description": "Registers an MCP client for OAuth (RFC 7591), what `/oauth/register` binds onto. Stores\nnothing: the identifier carries the registration. Open to anyone.",
+              "args": [
+                {
+                  "name": "input",
+                  "description": "The client's name and redirect URIs.",
+                  "type": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "INPUT_OBJECT",
+                      "name": "RegisterMcpClientInput",
+                      "ofType": null
+                    }
+                  },
+                  "defaultValue": null
+                }
+              ],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "OBJECT",
+                  "name": "RegisterMcpClientPayload",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "approveMcpClient",
+              "description": "Approves an MCP client's OAuth request for the caller, switching the caller's MCP\nconnection on: answers where to send the browser, the client's redirect URI with a code\ngood once for a minute. PKCE with `S256` is required.",
+              "args": [
+                {
+                  "name": "input",
+                  "description": "The authorization request's parameters.",
+                  "type": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "INPUT_OBJECT",
+                      "name": "AnswerMcpClientInput",
+                      "ofType": null
+                    }
+                  },
+                  "defaultValue": null
+                }
+              ],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "OBJECT",
+                  "name": "AnswerMcpClientPayload",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "declineMcpClient",
+              "description": "Declines an MCP client's OAuth request: answers where to send the browser, the\nclient's redirect URI with `access_denied`.",
+              "args": [
+                {
+                  "name": "input",
+                  "description": "The authorization request's parameters.",
+                  "type": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "INPUT_OBJECT",
+                      "name": "AnswerMcpClientInput",
+                      "ofType": null
+                    }
+                  },
+                  "defaultValue": null
+                }
+              ],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "OBJECT",
+                  "name": "AnswerMcpClientPayload",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "exchangeMcpToken",
+              "description": "Exchanges an approval's code, or a refresh token, for an access token to `/mcp` and the\nnext refresh token: what `/oauth/token` binds onto. Every exchange replaces the refresh\ntoken, and one presented again after being replaced revokes its grant. Open to anyone.",
+              "args": [
+                {
+                  "name": "input",
+                  "description": "The token request.",
+                  "type": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "INPUT_OBJECT",
+                      "name": "ExchangeMcpTokenInput",
+                      "ofType": null
+                    }
+                  },
+                  "defaultValue": null
+                }
+              ],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "OBJECT",
+                  "name": "ExchangeMcpTokenPayload",
                   "ofType": null
                 }
               },
@@ -25424,6 +26043,47 @@
               "deprecationReason": null
             },
             {
+              "name": "mcpClient",
+              "description": "The MCP client an OAuth authorization request names, as its approval page shows it.\nNull when no client has this identifier or registered this redirect URI: the request\nmust then be refused without sending anything there. Open to anyone.",
+              "args": [
+                {
+                  "name": "clientId",
+                  "description": "The request's `client_id`.",
+                  "type": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "SCALAR",
+                      "name": "String",
+                      "ofType": null
+                    }
+                  },
+                  "defaultValue": null
+                },
+                {
+                  "name": "redirectUri",
+                  "description": "The request's `redirect_uri`.",
+                  "type": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "SCALAR",
+                      "name": "String",
+                      "ofType": null
+                    }
+                  },
+                  "defaultValue": null
+                }
+              ],
+              "type": {
+                "kind": "OBJECT",
+                "name": "McpClient",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
               "name": "viewer",
               "description": "Who is asking: a user, or no one.",
               "args": [],
@@ -26445,6 +27105,154 @@
                   "kind": "SCALAR",
                   "name": "String",
                   "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "inputFields": null,
+          "interfaces": [],
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
+          "kind": "INPUT_OBJECT",
+          "name": "RegisterMcpClientInput",
+          "description": "A client registering itself (RFC 7591).",
+          "fields": null,
+          "inputFields": [
+            {
+              "name": "clientMutationId",
+              "description": "Echoed back in the payload, for the client to match the two.",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "defaultValue": null
+            },
+            {
+              "name": "clientName",
+              "description": "What the client calls itself, cut to 64 characters. Left out, `MCP client`.",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "defaultValue": null
+            },
+            {
+              "name": "redirectUris",
+              "description": "Where codes may be sent: 1 to 8 https addresses, or http ones on the loopback, whose\nport is then the client's to choose at each sign-in.",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "LIST",
+                  "name": null,
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "SCALAR",
+                      "name": "String",
+                      "ofType": null
+                    }
+                  }
+                }
+              },
+              "defaultValue": null
+            }
+          ],
+          "interfaces": null,
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
+          "kind": "OBJECT",
+          "name": "RegisterMcpClientPayload",
+          "description": "What `registerMcpClient` did.",
+          "fields": [
+            {
+              "name": "clientMutationId",
+              "description": "The value the input carried.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "clientId",
+              "description": "The client's identifier, which carries its registration: nothing is stored. Null when\nit was refused.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "clientName",
+              "description": "The name registered, as cut.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "redirectUris",
+              "description": "The redirect URIs registered.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "LIST",
+                  "name": null,
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "SCALAR",
+                      "name": "String",
+                      "ofType": null
+                    }
+                  }
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "userErrors",
+              "description": "Why it was refused. Empty when it was not.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "LIST",
+                  "name": null,
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "OBJECT",
+                      "name": "McpAuthorizationError",
+                      "ofType": null
+                    }
+                  }
                 }
               },
               "isDeprecated": false,
@@ -36153,7 +36961,7 @@
             },
             {
               "name": "devices",
-              "description": "The devices signed in through this connection with the user's password, each holding a\ntoken of its own: Jellyfin's clients. The latest sign-in first; empty for Plex.",
+              "description": "The devices holding a token of their own on this connection: Jellyfin's clients signed\nin with the user's password, the MCP clients the user approved (`deviceName` the\nclient's, `client` the host it was sent back to). The latest first; empty for Plex.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",

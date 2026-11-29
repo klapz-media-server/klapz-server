@@ -1,7 +1,8 @@
 //! The official GraphQL endpoint.
 //!
 //! Mounted at `/graphql`: `POST` executes operations, `GET` serves `GraphiQL` so the schema is
-//! explorable without extra tooling. The Plex adapter does not come through here — it
+//! explorable without extra tooling. A release build refuses introspection here, which leaves
+//! `GraphiQL` without its documentation there. The Plex adapter does not come through here — it
 //! executes against the same schema in-process — so this route exists for real clients.
 
 use async_graphql::http::GraphiQLSource;
@@ -45,6 +46,11 @@ async fn execute(
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     }
     let mut request: Request = request.into_inner().data(sessions);
+    // A release build keeps the schema to itself: the MCP surface reads it for an
+    // assistant, from the schema's own SDL, and `docs/schema.graphql` publishes it.
+    if cfg!(not(debug_assertions)) {
+        request = request.disable_introspection();
+    }
     if let Some(Extension(principal)) = principal {
         request = request.data(principal);
     }

@@ -1928,6 +1928,10 @@ type StoredDevice = (
     i64,
 );
 
+/// What [`InMemoryAccess`] keeps of an OAuth grant beside its device: its client's digest and
+/// the refresh token it replaced.
+type StoredGrant = (String, Option<String>);
+
 /// Users held in memory, for tests that exercise the schema's access rules.
 #[derive(Debug, Default)]
 pub struct InMemoryAccess {
@@ -1935,6 +1939,8 @@ pub struct InMemoryAccess {
     permissions: std::sync::Mutex<Vec<crate::access::LibraryPermission>>,
     extensions: std::sync::Mutex<Vec<crate::access::UserExtension>>,
     devices: std::sync::Mutex<Vec<StoredDevice>>,
+    /// An OAuth grant's client digest and the refresh token it replaced, by user and device.
+    grants: std::sync::Mutex<std::collections::HashMap<(crate::ids::UserId, String), StoredGrant>>,
     accounts: std::sync::Mutex<Vec<crate::access::AccountLink>>,
     passwords: std::sync::Mutex<Vec<(crate::ids::UserId, String)>>,
 }
@@ -2394,6 +2400,92 @@ impl crate::access::AccessRepository for InMemoryAccess {
             extension,
             permissions,
         }))
+    }
+
+    async fn open_grant(
+        &self,
+        user: crate::ids::UserId,
+        extension: crate::access::Extension,
+        device: &crate::access::ExtensionDevice,
+        client_digest: &str,
+        token_digest: &str,
+        now: i64,
+    ) -> Result<(), crate::access::AccessError> {
+        self.issue_device_token(user, extension, device, token_digest, now)
+            .await?;
+        locked(&self.grants).insert((user, device.id.clone()), (client_digest.to_owned(), None));
+        Ok(())
+    }
+
+    async fn rotate_grant(
+        &self,
+        extension: crate::access::Extension,
+        client_digest: &str,
+        token_digest: &str,
+        replacement_digest: &str,
+        issued_after: i64,
+        now: i64,
+    ) -> Result<crate::access::Rotation, crate::access::AccessError> {
+        use crate::access::Rotation;
+        let mut devices = locked(&self.devices);
+        let mut grants = locked(&self.grants);
+        let current = devices.iter().position(|(owner, of, device, digest, _)| {
+            *of == extension
+                && digest == token_digest
+                && grants
+                    .get(&(*owner, device.id.clone()))
+                    .is_some_and(|(client, _)| client == client_digest)
+        });
+        if let Some(index) = current {
+            let (user, _, device, digest, issued) = &mut devices[index];
+            let key = (*user, device.id.clone());
+            if *issued < issued_after {
+                grants.remove(&key);
+                devices.remove(index);
+                return Ok(Rotation::Unknown);
+            }
+            replacement_digest.clone_into(digest);
+            *issued = now;
+            if let Some((_, previous)) = grants.get_mut(&key) {
+                *previous = Some(token_digest.to_owned());
+            }
+            return Ok(Rotation::Rotated {
+                user: key.0,
+                grant: key.1,
+            });
+        }
+        let spent = grants
+            .iter()
+            .find(|(_, (_, previous))| previous.as_deref() == Some(token_digest))
+            .map(|(key, _)| key.clone());
+        match spent {
+            Some(key) => {
+                grants.remove(&key);
+                devices.retain(|(owner, of, device, ..)| {
+                    (*owner, *of, &device.id) != (key.0, extension, &key.1)
+                });
+                Ok(Rotation::Reused)
+            }
+            None => Ok(Rotation::Unknown),
+        }
+    }
+
+    async fn device_grant(
+        &self,
+        extension: crate::access::Extension,
+        user: crate::ids::UserId,
+        device_id: &str,
+    ) -> Result<Option<crate::access::Grant>, crate::access::AccessError> {
+        let digest = locked(&self.devices)
+            .iter()
+            .find(|(owner, of, device, ..)| {
+                *owner == user && *of == extension && device.id == device_id
+            })
+            .map(|(.., digest, _)| digest.clone());
+        match digest {
+            Some(digest) => self.grant(extension, &digest).await,
+            None => Ok(None),
+        }
     }
 
     async fn link_account(

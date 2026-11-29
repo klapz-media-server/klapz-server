@@ -636,6 +636,18 @@ impl Query {
         .await
     }
 
+    /// The MCP client an OAuth authorization request names, as its approval page shows it.
+    /// Null when no client has this identifier or registered this redirect URI: the request
+    /// must then be refused without sending anything there. Open to anyone.
+    async fn mcp_client(
+        &self,
+        context: &Context<'_>,
+        #[graphql(desc = "The request's `client_id`.")] client_id: String,
+        #[graphql(desc = "The request's `redirect_uri`.")] redirect_uri: String,
+    ) -> Result<Option<crate::mcp_oauth::McpClientObject>> {
+        crate::mcp_oauth::mcp_client(context, &client_id, &redirect_uri)
+    }
+
     /// Who is asking: a user, or no one.
     async fn viewer(&self, context: &Context<'_>) -> crate::access::Viewer {
         crate::access::viewer(context)
