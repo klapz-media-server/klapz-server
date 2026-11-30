@@ -1,6 +1,6 @@
 //! The analysis: container, tracks and chapters, from ffprobe.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::Deserialize;
@@ -8,9 +8,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::engine::{identity, input, run, ScanError, Streaming, Tools};
 use crate::report::{
-    Analysis, Attachment, AudioTrack, Chapter, Cropping, DeepAnalysis, Disposition, DolbyVision,
-    FileIdentity, MeasuredTrack, SequenceHeader, Statistics, SubtitleTrack, Track, TrackKind,
-    VideoTrack,
+    Analysis, Attachment, AudioTrack, Chapter, ChapterTitle, Cropping, DeepAnalysis, Disposition,
+    DolbyVision, FileIdentity, MeasuredTrack, SequenceHeader, Statistics, SubtitleTrack, Track,
+    TrackKind, VideoTrack,
 };
 
 /// Reads what the file declares: its headers and the probe window, which the reference reads
@@ -600,6 +600,17 @@ fn chapters(probed: Vec<ProbedChapter>) -> Vec<Chapter> {
                 .and_then(microseconds)
                 .and_then(|us| u64::try_from(us).ok()),
             declared_title: chapter.tags.get("title").cloned(),
+            titles: chapter
+                .tags
+                .iter()
+                .filter_map(|(key, title)| {
+                    let language = key.strip_prefix("title-")?;
+                    (!language.is_empty() && !title.trim().is_empty()).then(|| ChapterTitle {
+                        language: language.to_owned(),
+                        title: title.clone(),
+                    })
+                })
+                .collect(),
         })
         .collect();
     // The reference clears the titles when they only number the chapters ("Chapters had
@@ -611,6 +622,29 @@ fn chapters(probed: Vec<ProbedChapter>) -> Vec<Chapter> {
         for chapter in &mut chapters {
             chapter.title = None;
         }
+    }
+    // The same rule, language by language: a file numbering its chapters in English and naming
+    // them in French keeps its French titles.
+    let languages: BTreeSet<&str> = chapters
+        .iter()
+        .flat_map(|chapter| &chapter.titles)
+        .map(|title| title.language.as_str())
+        .collect();
+    let numbered: BTreeSet<String> = languages
+        .into_iter()
+        .filter(|&language| {
+            chapters
+                .iter()
+                .flat_map(|chapter| &chapter.titles)
+                .filter(|title| title.language == language)
+                .all(|title| is_generic_title(&title.title))
+        })
+        .map(ToOwned::to_owned)
+        .collect();
+    for chapter in &mut chapters {
+        chapter
+            .titles
+            .retain(|title| !numbered.contains(&title.language));
     }
     chapters
 }
@@ -1038,6 +1072,57 @@ mod tests {
         assert_eq!(named[1].title.as_deref(), Some("Credits"));
         assert_eq!(named[0].title.as_deref(), Some("Chapter 1"));
         assert_eq!(named[1].index, 2);
+    }
+
+    #[test]
+    fn reads_a_title_per_language_and_clears_a_language_that_only_numbers() {
+        // As ffmpeg-plex prints a Matroska chapter with a display in French, in English and in
+        // German, the last one also standing as its `title`.
+        let probed = |number: u32, english: &str| ProbedChapter {
+            start: None,
+            end: None,
+            time_base: None,
+            start_time: Some(format!("{number}.000000")),
+            end_time: None,
+            tags: BTreeMap::from([
+                ("title".to_owned(), format!("Teil {number}")),
+                ("title-fre".to_owned(), format!("Partie {number}")),
+                ("title-eng".to_owned(), english.to_owned()),
+                ("title-ger".to_owned(), format!("Teil {number}")),
+                ("title-spa".to_owned(), " ".to_owned()),
+                ("title-".to_owned(), "Sans langue".to_owned()),
+            ]),
+        };
+        let titles = |chapter: &Chapter| -> Vec<(String, String)> {
+            chapter
+                .titles
+                .iter()
+                .map(|title| (title.language.clone(), title.title.clone()))
+                .collect()
+        };
+        let read = chapters(vec![probed(1, "Chapter 1"), probed(2, "Chapter 2")]);
+        assert_eq!(read[0].title.as_deref(), Some("Teil 1"));
+        // English only numbers its chapters, a blank title names nothing, nor a key without a
+        // language; languages stay as written, the scan normalizing them.
+        assert_eq!(
+            titles(&read[1]),
+            [
+                ("fre".to_owned(), "Partie 2".to_owned()),
+                ("ger".to_owned(), "Teil 2".to_owned()),
+            ]
+        );
+        let named = chapters(vec![probed(1, "Chapter 1"), probed(2, "Credits")]);
+        assert!(named[0]
+            .titles
+            .iter()
+            .any(|title| title.language == "eng" && title.title == "Chapter 1"));
+        // An ffmpeg without the patch prints `title` alone: no title in any language.
+        let older = chapters(vec![ProbedChapter {
+            tags: BTreeMap::from([("title".to_owned(), "Opening".to_owned())]),
+            ..probed(1, "Chapter 1")
+        }]);
+        assert_eq!(older[0].title.as_deref(), Some("Opening"));
+        assert!(older[0].titles.is_empty());
     }
 
     #[test]

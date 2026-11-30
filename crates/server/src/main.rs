@@ -32,6 +32,7 @@ use klapz_api::{build_schema, ApiContext};
 use klapz_api_plex::PlexState;
 use klapz_core::access::{publish_link, AccessRepository, AccountDirectory, Extension};
 use klapz_core::account::{ensure_admin, AdminAccount, AdminAccountError, SessionKey};
+use klapz_core::detection::BackgroundDetection;
 use klapz_core::lifecycle::SessionLocks;
 use klapz_core::metadata::MetadataRepository;
 use klapz_core::play_queue::PlayQueueRepository;
@@ -217,7 +218,7 @@ async fn start() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(database = %database_shown(&database_url), "opening the database");
     let connection = klapz_db::connect(&database_url).await?;
 
-    // `import`, `library`, `scan` and `match` do their job and exit; anything else starts the
+    // `import`, `library`, `scan`, `match` and `detect` do their job and exit; anything else starts the
     // server.
     let images = data_directory(&database_url, "KLAPZ_IMAGES_DIR", "images");
     let extracts = data_directory(&database_url, "KLAPZ_EXTRACTS_DIR", "extracts");
@@ -233,7 +234,19 @@ async fn start() -> Result<(), Box<dyn std::error::Error>> {
         commands::scanning(&connection, Arc::clone(&library), &extracts).await;
     // What a stopped server left queued is read from the start.
     analysis.spawn();
-    let scans = BackgroundScans::new(scanner, analysis).with_matching(matching.clone());
+    let settings: Arc<dyn klapz_core::settings::SettingsRepository> =
+        Arc::new(klapz_db::SqlSettingsRepository::new(connection.clone()));
+    let detection = BackgroundDetection::new(
+        Arc::new(klapz_db::SqlDetectionRepository::new(connection.clone())),
+        Arc::clone(&library),
+        Arc::clone(&scanner.files),
+        Arc::new(analyzer::MediaReader::from_env()),
+        Arc::clone(&settings),
+    );
+    detection.spawn();
+    let scans = BackgroundScans::new(scanner, analysis)
+        .with_matching(matching.clone())
+        .with_detection(detection);
     tokio::spawn(check_media_tools());
     let play_queues: Arc<dyn PlayQueueRepository> =
         Arc::new(SqlPlayQueueRepository::new(connection.clone()));
@@ -246,8 +259,6 @@ async fn start() -> Result<(), Box<dyn std::error::Error>> {
     let directory: Arc<dyn AccountDirectory> = Arc::new(klapz_api_plex::plex_tv::PlexTv::new()?);
     let transcoder = Arc::new(transcoder(&extracts));
     transcoder.remove_leftover_sessions();
-    let settings: Arc<dyn klapz_core::settings::SettingsRepository> =
-        Arc::new(klapz_db::SqlSettingsRepository::new(connection.clone()));
     let settings_cipher = settings_cipher()?.map(Arc::new);
     let translator: Arc<dyn klapz_core::translation::SubtitleTranslator> =
         Arc::new(klapz_translator::LanguageModelTranslator::new());
@@ -328,7 +339,10 @@ async fn start() -> Result<(), Box<dyn std::error::Error>> {
         .merge(streams::router(sessions.clone()))
         .merge(subtitle_files::router(streams.subtitle_files(), api))
         .merge(callbacks::router(Arc::clone(&transcoder)))
-        .merge(artwork::router(Arc::clone(&reader.store)));
+        .merge(artwork::router(Arc::clone(&reader.store)))
+        .merge(extracts::router(Arc::new(extracts::Extracts::from_env(
+            extracts.clone(),
+        ))));
     let (app, web_served) = with_web_client(app);
     // One token middleware for every surface, so neither can be left unauthenticated by
     // omission.
@@ -529,6 +543,7 @@ async fn run_command(
         "library" => commands::library(connection, rest).await,
         "scan" => commands::scan(connection, rest, images, extracts).await,
         "match" => commands::match_command(connection, rest, images).await,
+        "detect" => commands::detect(connection, rest).await,
         _ => return None,
     })
 }

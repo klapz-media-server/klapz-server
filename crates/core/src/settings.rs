@@ -272,6 +272,34 @@ pub const TRANSLATION_PROVIDER: SettingDefinition = SettingDefinition {
     per_library: false,
 };
 
+pub const DETECT_INTROS: SettingDefinition = SettingDefinition {
+    key: "markers.intros.enabled",
+    kind: SettingKind::Boolean,
+    default: "true",
+    description: "Whether the server finds where the intros of series' episodes start and end,                   from their chapters' titles or by comparing the sound of each season's                   episodes, so that players can offer to skip them. An intro set by hand or                   imported is never replaced; turned off, nothing already found is removed.",
+    per_library: true,
+};
+
+pub const DETECT_CREDITS: SettingDefinition = SettingDefinition {
+    key: "markers.credits.enabled",
+    kind: SettingKind::Boolean,
+    default: "true",
+    description: "Whether the server finds the credits of films and episodes, from their                   chapters' titles, from how their last quarter looks and, for episodes, from                   the sound a season's endings share, so that players can offer to skip them.                   Credits set by hand or imported are never replaced; turned off, nothing                   already found is removed.",
+    per_library: true,
+};
+
+pub const DETECTION_CONCURRENCY: SettingDefinition = SettingDefinition {
+    key: "markers.detection.concurrency",
+    kind: SettingKind::Integer {
+        minimum: 1,
+        maximum: 8,
+        optional: false,
+    },
+    default: "1",
+    description: "How many films or seasons the intro and credits detection reads at once, each                   through one ffmpeg process at a time, which decodes a file's sound or its key                   frames, often over a network share. Applies from the next one started.",
+    per_library: false,
+};
+
 /// Every setting, by key.
 pub const DEFINITIONS: &[SettingDefinition] = &[
     DEEP_ANALYSIS_CONCURRENCY,
@@ -282,6 +310,9 @@ pub const DEFINITIONS: &[SettingDefinition] = &[
     PREVIEW_THUMBNAILS,
     SUBTITLE_EXTRACTION,
     PUBLIC_URL,
+    DETECT_CREDITS,
+    DETECTION_CONCURRENCY,
+    DETECT_INTROS,
     TRANSLATION_API_KEY,
     TRANSLATION_ENABLED,
     TRANSLATION_ENDPOINT,
@@ -1273,7 +1304,9 @@ mod tests {
             [
                 DEEP_ANALYSIS.key,
                 PREVIEW_THUMBNAILS.key,
-                SUBTITLE_EXTRACTION.key
+                SUBTITLE_EXTRACTION.key,
+                DETECT_CREDITS.key,
+                DETECT_INTROS.key
             ],
             "nothing was kept, and only per-library settings are listed"
         );

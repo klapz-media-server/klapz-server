@@ -16,7 +16,12 @@
 //! DASH video; `/streams/{id}/audio/…` the DASH audio every rendition shares;
 //! `/streams/{id}/subtitles.{vtt,ass,srt,ttml}` the subtitle asked for, whole, and
 //! `/streams/{id}/subtitles/{position}.{vtt,ass,srt,ttml}` any track of the file the player can
-//! switch to.
+//! switch to; `/streams/{id}/chapters.json` the chapters an HLS stream signals as Apple does.
+//!
+//! A conversion's manifests announce the work's intros, credits and advertisements on the
+//! media's timeline, under the scheme [`MARKER_SCHEME`]: an `EventStream` per kind in DASH, an
+//! `EXT-X-DATERANGE` per marker in each HLS rendition, dated from a program time of the Unix
+//! epoch at the media's start.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -32,13 +37,15 @@ use axum::routing::get;
 use axum::Router;
 use futures_util::StreamExt as _;
 use klapz_core::lifecycle::{Lifecycle, SessionLocks};
+use klapz_core::marker::{Marker, MarkerKind};
 use klapz_core::playback::{PlaybackOutput, PlaybackRepository, StreamDecision};
 use klapz_core::settings::{self, SettingsRepository};
 use klapz_core::sidecar::{SidecarError, SidecarSource};
 use klapz_core::stream::SubtitleFormat as PlayerSubtitleFormat;
 use klapz_core::stream::{
-    Delivery, FallbackRefusal, StartedStream, StreamEngine, StreamError, StreamOrder,
-    StreamProtocol, StreamQuality, StreamTrack, SubtitleFile, SubtitleMedia, SubtitleOutput,
+    Delivery, FallbackRefusal, StartedStream, StreamChapter, StreamEngine, StreamError,
+    StreamOrder, StreamProtocol, StreamQuality, StreamTrack, SubtitleFile, SubtitleMedia,
+    SubtitleOutput,
 };
 use klapz_transcoder::adapt;
 use klapz_transcoder::media::{read_sidecar, resolve_sidecar, resolve_within};
@@ -112,6 +119,10 @@ struct Conversion {
     subtitle_files: Vec<ServedSubtitle>,
     /// The file, for the translations served beside it.
     media: SubtitleMedia,
+    /// The work's markers, which the manifests announce.
+    markers: Vec<Marker>,
+    /// What the manifest signals, in its protocol's way; empty for nothing.
+    chapters: Vec<StreamChapter>,
 }
 
 /// A subtitle track of the file served beside a conversion.
@@ -227,6 +238,16 @@ impl Picture {
 
 fn track(track: &StreamTrack) -> Track {
     crate::subtitle_files::engine_track(track)
+}
+
+/// Milliseconds of a media's timeline in seconds, none below zero.
+fn seconds(ms: i64) -> f64 {
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "milliseconds of a media's timeline, far below 2^52"
+    )]
+    let seconds = ms.max(0) as f64 / 1000.0;
+    seconds
 }
 
 /// What the transcoder does with the subtitle asked for. A translation beside the stream is
@@ -544,11 +565,7 @@ impl Streams {
         .map_err(stream_error)?;
         let top = *ladder.top();
         let duration_ms = measured.duration_ms.unwrap_or(0).max(0);
-        #[allow(
-            clippy::cast_precision_loss,
-            reason = "a position in milliseconds, far below 2^52"
-        )]
-        let offset = (order.position_ms > 0).then(|| order.position_ms as f64 / 1000.0);
+        let offset = (order.position_ms > 0).then(|| seconds(order.position_ms));
         let pictures = ladder
             .rungs
             .iter()
@@ -584,7 +601,7 @@ impl Streams {
             AudioAction::ConvertToAac => i64::from(top.audio_kbps()) * 1000,
             AudioAction::Copy => i64::from(measured.audio.bitrate.unwrap_or(0)),
         };
-        let conversion = Conversion {
+        let conversion = Arc::new(Conversion {
             protocol,
             ladder,
             pictures,
@@ -594,8 +611,9 @@ impl Streams {
             subtitle: text_subtitle.clone(),
             subtitle_files: served_subtitles(&order),
             media: media_of(&order),
-        };
-        let conversion = Arc::new(conversion);
+            markers: order.markers.clone(),
+            chapters: order.chapters,
+        });
         let (id, token) = self.admit(order.key, Content::Converted(Arc::clone(&conversion)));
         let manifest = match protocol {
             Protocol::Dash => "manifest.mpd",
@@ -806,6 +824,7 @@ pub fn router(routes: Sessions) -> Router {
         .route("/streams/{id}/manifest.mpd", get(dash))
         .route("/streams/{id}/master.m3u8", get(master_playlist))
         .route("/streams/{id}/file", get(original))
+        .route("/streams/{id}/chapters.json", get(apple_chapters))
         .route("/streams/{id}/{name}", get(subtitles))
         .route("/streams/{id}/subtitles/{name}", get(subtitle_file))
         .route("/streams/{id}/{rendition}/{part}", get(rendition_part))
@@ -995,6 +1014,8 @@ async fn dash(
         audio_copied: conversion.ladder.top().audio == AudioAction::Copy,
         written: &written,
         subtitle: conversion.subtitle.as_ref(),
+        markers: &conversion.markers,
+        chapters: &conversion.chapters,
     });
     Ok(([(header::CONTENT_TYPE, "application/dash+xml")], body).into_response())
 }
@@ -1035,6 +1056,12 @@ fn master_variants(conversion: &Conversion, address: &Address<'_>) -> String {
         .frame_rate
         .map_or_else(String::new, |rate| format!(",FRAME-RATE={rate:.6}"));
     let mut text = "#EXTM3U\n".to_owned();
+    if !conversion.chapters.is_empty() {
+        let _ = writeln!(
+            text,
+            "#EXT-X-SESSION-DATA:DATA-ID=\"{APPLE_CHAPTERS}\",URI=\"{base}/chapters.json{query}\""
+        );
+    }
     if conversion.ladder.adaptation == Adaptation::Client {
         // Every rung's segments start on the same key frames: a player may switch at any one.
         text.push_str("#EXT-X-INDEPENDENT-SEGMENTS\n");
@@ -1056,6 +1083,53 @@ fn master_variants(conversion: &Conversion, address: &Address<'_>) -> String {
         );
     }
     text
+}
+
+/// The `DATA-ID` Apple reads an HLS stream's chapters under.
+const APPLE_CHAPTERS: &str = "com.apple.hls.chapters";
+
+/// `GET /streams/{id}/chapters.json`: the chapters an HLS stream's master playlist names.
+async fn apple_chapters(
+    State(routes): State<Sessions>,
+    Path(id): Path<String>,
+    Query(secret): Query<Secret>,
+) -> Result<Response, Refusal> {
+    let (_, conversion) = routes.conversion(&id, &secret).await?;
+    if conversion.protocol != Protocol::Hls || conversion.chapters.is_empty() {
+        return Err(Refusal::NotFound);
+    }
+    Ok(axum::Json(apple_chapter_document(&conversion.chapters)).into_response())
+}
+
+/// Apple's JSON chapter format: an entry per chapter, numbered from 1, its start and duration
+/// in seconds and its titles, one per language the file names it in, else its one title
+/// without a language. A chapter the file does not name has no `titles`, and a player names
+/// it itself.
+fn apple_chapter_document(chapters: &[StreamChapter]) -> serde_json::Value {
+    chapters
+        .iter()
+        .zip(1_u32..)
+        .map(|(chapter, number)| {
+            let start = chapter.start_ms.max(0);
+            let mut entry = serde_json::json!({
+                "chapter": number,
+                "start-time": seconds(start),
+                "duration": seconds(chapter.end_ms - start),
+            });
+            if !chapter.titles.is_empty() {
+                entry["titles"] = chapter
+                    .titles
+                    .iter()
+                    .map(|title| {
+                        serde_json::json!({ "language": title.language, "title": title.title })
+                    })
+                    .collect();
+            } else if let Some(title) = &chapter.title {
+                entry["titles"] = serde_json::json!([{ "title": title }]);
+            }
+            entry
+        })
+        .collect()
 }
 
 /// What a rendition's address names: `index.m3u8`, `00012.ts`, `header` or `12.m4s`.
@@ -1092,6 +1166,7 @@ async fn rendition_part(
                     &output,
                     &Address::new(&id, &query),
                     rendition,
+                    &conversion.markers,
                 )));
             }
             let number = numbered(&part, ".ts").ok_or(Refusal::NotFound)?;
@@ -1242,6 +1317,8 @@ struct DashManifest<'a> {
     /// The manifest the process wrote, which alone states a copy's codecs.
     written: &'a str,
     subtitle: Option<&'a TextSubtitle>,
+    markers: &'a [Marker],
+    chapters: &'a [StreamChapter],
 }
 
 /// The value of `name` on the `Representation` element with this id.
@@ -1308,6 +1385,7 @@ fn dash_manifest(manifest: &DashManifest<'_>) -> String {
          \txmlns=\"urn:mpeg:dash:schema:mpd:2011\"\n\
          \txmlns:xlink=\"http://www.w3.org/1999/xlink\"\n\
          \txmlns:klapz=\"{DELIVERY_NAMESPACE}\"\n\
+         \txmlns:marker=\"{MARKER_SCHEME}\"\n\
          \txsi:schemaLocation=\"urn:mpeg:dash:schema:mpd:2011 http://standards.iso.org/ittf/PubliclyAvailableStandards/MPEG-DASH_schema_files/DASH-MPD.xsd\"\n\
          \tprofiles=\"urn:mpeg:dash:profile:isoff-live:2011\"\n\
          \ttype=\"static\"\n\
@@ -1315,6 +1393,8 @@ fn dash_manifest(manifest: &DashManifest<'_>) -> String {
          \tmaxSegmentDuration=\"PT{longest}S\"\n\
          \tminBufferTime=\"PT10S\">\n\
          \t<Period start=\"PT0S\" id=\"0\" duration=\"{duration}\">\n\
+         {chapters}\
+         {events}\
          \t\t<AdaptationSet segmentAlignment=\"true\">\n\
          \t\t\t{template}\n\
          {videos}\
@@ -1334,10 +1414,165 @@ fn dash_manifest(manifest: &DashManifest<'_>) -> String {
         longest = manifest.segment_seconds * 2,
         audio = manifest.audio_bandwidth,
         audio_delivery = delivery(manifest.audio_copied),
+        chapters = scte35_chapters(manifest.chapters),
         subtitles = manifest.subtitle.map_or_else(String::new, |subtitle| {
             subtitle_adaptation(subtitle, manifest.address)
         }),
+        events = dash_events(manifest.markers),
     )
+}
+
+/// The scheme markers are announced under, and the namespace of the attribute that tells final
+/// credits in DASH.
+const MARKER_SCHEME: &str = "urn:klapz:marker";
+
+/// The kinds a manifest announces, by the name it gives them.
+const ANNOUNCED: [(MarkerKind, &str); 3] = [
+    (MarkerKind::Intro, "intro"),
+    (MarkerKind::Credits, "credits"),
+    (MarkerKind::Commercial, "commercial"),
+];
+
+/// The markers of `kind` a player can skip, with their end: a span, not a point.
+fn spans_of(markers: &[Marker], kind: MarkerKind) -> impl Iterator<Item = (&Marker, i64)> {
+    markers
+        .iter()
+        .filter(move |marker| marker.kind == kind)
+        .filter_map(|marker| {
+            let end = marker.end_ms.filter(|end| *end > marker.start_ms)?;
+            Some((marker, end))
+        })
+}
+
+/// An `EventStream` per kind, its events in milliseconds from the start of the period.
+fn dash_events(markers: &[Marker]) -> String {
+    let mut text = String::new();
+    for (kind, name) in ANNOUNCED {
+        let mut events = spans_of(markers, kind).peekable();
+        if events.peek().is_none() {
+            continue;
+        }
+        // Writing to a `String` cannot fail.
+        let _ = writeln!(
+            text,
+            "\t\t<EventStream schemeIdUri=\"{MARKER_SCHEME}\" value=\"{name}\" timescale=\"1000\">"
+        );
+        for (marker, end) in events {
+            let _ = writeln!(
+                text,
+                "\t\t\t<Event id=\"{}\" presentationTime=\"{}\" duration=\"{}\"{}/>",
+                marker.id.get(),
+                marker.start_ms,
+                end - marker.start_ms,
+                if marker.is_final {
+                    " marker:final=\"true\""
+                } else {
+                    ""
+                },
+            );
+        }
+        text.push_str("\t\t</EventStream>\n");
+    }
+    text
+}
+
+/// An `EXT-X-DATERANGE` per marker, dated from the epoch the playlist's program time starts at.
+fn hls_date_ranges(markers: &[Marker]) -> String {
+    let mut text = String::new();
+    for (kind, name) in ANNOUNCED {
+        for (marker, end) in spans_of(markers, kind) {
+            let seconds = seconds(end - marker.start_ms);
+            // Writing to a `String` cannot fail.
+            let _ = writeln!(
+                text,
+                "#EXT-X-DATERANGE:ID=\"marker-{}\",CLASS=\"{MARKER_SCHEME}\",START-DATE=\"{}\",\
+                 DURATION={seconds:.3},X-KIND=\"{name}\"{}",
+                marker.id.get(),
+                epoch_date(marker.start_ms),
+                if marker.is_final {
+                    ",X-FINAL=\"YES\""
+                } else {
+                    ""
+                },
+            );
+        }
+    }
+    text
+}
+
+/// The program time `ms` after the Unix epoch, as HLS writes it. A media file lasts less than a
+/// month, so a day of January is enough.
+fn epoch_date(ms: i64) -> String {
+    let ms = ms.max(0);
+    format!(
+        "1970-01-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        ms / 86_400_000 + 1,
+        ms / 3_600_000 % 24,
+        ms / 60_000 % 60,
+        ms / 1000 % 60,
+        ms % 1000
+    )
+}
+
+/// What dates the markers, then the markers, before the first segment: nothing without any, so
+/// that a playlist without markers stays the reference's.
+fn program_time(markers: &[Marker]) -> String {
+    let ranges = hls_date_ranges(markers);
+    if ranges.is_empty() {
+        return ranges;
+    }
+    format!("#EXT-X-PROGRAM-DATE-TIME:{}\n{ranges}", epoch_date(0))
+}
+
+/// The namespace of SCTE-35's XML schema, which `urn:scte:scte35:2013:xml` events are written in.
+const SCTE35_NAMESPACE: &str = "http://www.scte.org/schemas/35/2016";
+
+/// SCTE-35's clock, which its splice times and durations count in.
+const SCTE35_TICKS_PER_MS: i64 = 90;
+
+/// The chapters as an `EventStream` of SCTE-35 time signals: a Chapter Start (`0x20`) and a
+/// Chapter End (`0x21`) each, sharing one segmentation event. DASH defines no chapters, and
+/// SCTE-35's segmentation types are the nearest standard. Placed before the adaptation sets, as
+/// the schema orders a period's children; nothing when there are no chapters.
+fn scte35_chapters(chapters: &[StreamChapter]) -> String {
+    const CHAPTER_START: u8 = 0x20;
+    const CHAPTER_END: u8 = 0x21;
+    if chapters.is_empty() {
+        return String::new();
+    }
+    let mut text = format!(
+        "\t\t<EventStream schemeIdUri=\"urn:scte:scte35:2013:xml\" timescale=\"1000\" \
+         xmlns:scte35=\"{SCTE35_NAMESPACE}\">\n"
+    );
+    for (chapter, number) in chapters.iter().zip(1_u32..) {
+        let start = chapter.start_ms.max(0);
+        let end = chapter.end_ms.max(start);
+        let signals = [
+            (number * 2 - 1, start, CHAPTER_START, Some(end - start)),
+            (number * 2, end, CHAPTER_END, None),
+        ];
+        for (id, at, type_id, duration) in signals {
+            let event_duration =
+                duration.map_or_else(String::new, |ms| format!(" duration=\"{ms}\""));
+            let segmentation_duration = duration.map_or_else(String::new, |ms| {
+                format!(" segmentationDuration=\"{}\"", ms * SCTE35_TICKS_PER_MS)
+            });
+            // Writing to a `String` cannot fail.
+            let _ = write!(
+                text,
+                "\t\t\t<Event presentationTime=\"{at}\"{event_duration} id=\"{id}\">\n\
+                 \t\t\t\t<scte35:SpliceInfoSection>\n\
+                 \t\t\t\t\t<scte35:TimeSignal><scte35:SpliceTime ptsTime=\"{pts}\"/></scte35:TimeSignal>\n\
+                 \t\t\t\t\t<scte35:SegmentationDescriptor segmentationEventId=\"{number}\" \
+                 segmentationTypeId=\"{type_id}\"{segmentation_duration}/>\n\
+                 \t\t\t\t</scte35:SpliceInfoSection>\n\
+                 \t\t\t</Event>\n",
+                pts = at * SCTE35_TICKS_PER_MS,
+            );
+        }
+    }
+    text.push_str("\t\t</EventStream>\n");
+    text
 }
 
 /// The subtitle's adaptation set: the whole file as the one segment of its representation,
@@ -1373,19 +1608,25 @@ fn subtitle_adaptation(subtitle: &TextSubtitle, address: &Address<'_>) -> String
 /// the real length at once instead of watching it grow. A remux cuts its segments on the file's
 /// own key frames, close to these nominal boundaries. With no duration we fall back to listing
 /// the segments that exist.
-fn hls_playlist(output: &Output, address: &Address<'_>, rendition: usize) -> String {
+fn hls_playlist(
+    output: &Output,
+    address: &Address<'_>,
+    rendition: usize,
+    markers: &[Marker],
+) -> String {
     let Address { base, query } = address;
     let base = format!("{base}/{rendition}");
     let seconds = output.segment_seconds.max(1);
     let segment_ms = u64::from(seconds) * 1000;
     if output.total_ms == 0 {
-        return growing_playlist(output, &base, query);
+        return growing_playlist(output, &base, query, markers);
     }
     let full = output.total_ms / segment_ms;
     let remainder = output.total_ms % segment_ms;
     let mut text = format!(
         "#EXTM3U\n#EXT-X-TARGETDURATION:{seconds}\n#EXT-X-ALLOW-CACHE:NO\n#EXT-X-MEDIA-SEQUENCE:0\n"
     );
+    text.push_str(&program_time(markers));
     for number in 0..full {
         // Writing to a `String` cannot fail.
         let _ = write!(
@@ -1403,7 +1644,7 @@ fn hls_playlist(output: &Output, address: &Address<'_>, rendition: usize) -> Str
 }
 
 /// The playlist as segments arrive, used only when the media's duration is unknown.
-fn growing_playlist(output: &Output, base: &str, query: &str) -> String {
+fn growing_playlist(output: &Output, base: &str, query: &str, markers: &[Marker]) -> String {
     let longest = output
         .segments
         .iter()
@@ -1414,6 +1655,7 @@ fn growing_playlist(output: &Output, base: &str, query: &str) -> String {
          #EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-MEDIA-SEQUENCE:0\n",
         longest.ceil()
     );
+    text.push_str(&program_time(markers));
     for segment in &output.segments {
         // Writing to a `String` cannot fail.
         let _ = write!(
@@ -1569,6 +1811,8 @@ mod tests {
             audio_copied: false,
             written: WRITTEN,
             subtitle: None,
+            markers: &[],
+            chapters: &[],
         });
         assert!(text.contains("type=\"static\""));
         assert!(text.contains("mediaPresentationDuration=\"PT2H0M0S\""));
@@ -1603,6 +1847,8 @@ mod tests {
             audio_copied: true,
             written: WRITTEN,
             subtitle: None,
+            markers: &[],
+            chapters: &[],
         });
         assert_eq!(text.matches("mimeType=\"video/mp4\"").count(), 2);
         assert!(text.contains(r#"xmlns:klapz="urn:klapz:stream:delivery""#));
@@ -1634,6 +1880,8 @@ mod tests {
             audio_copied: true,
             written: WRITTEN,
             subtitle: Some(&subtitle),
+            markers: &[],
+            chapters: &[],
         });
         assert_eq!(text.matches("<AdaptationSet").count(), 3);
         assert!(
@@ -1693,6 +1941,8 @@ mod tests {
                 roots: Vec::new(),
                 content_hash: None,
             },
+            markers: Vec::new(),
+            chapters: Vec::new(),
         }
     }
 
@@ -1747,6 +1997,108 @@ mod tests {
         assert!(!one.contains("INDEPENDENT"));
     }
 
+    fn chapters() -> Vec<StreamChapter> {
+        vec![
+            StreamChapter {
+                start_ms: 0,
+                end_ms: 433_224,
+                title: Some("A Day in a Life".to_owned()),
+                titles: Vec::new(),
+            },
+            StreamChapter {
+                start_ms: 433_224,
+                end_ms: 1_462_540,
+                title: None,
+                titles: Vec::new(),
+            },
+        ]
+    }
+
+    #[test]
+    fn an_hls_stream_names_its_chapters_as_apple_does() {
+        let mut conversion = conversion_of(Adaptation::Fixed);
+        conversion.chapters = chapters();
+        let text = master_variants(&conversion, &address());
+        assert!(text.starts_with(
+            "#EXTM3U\n#EXT-X-SESSION-DATA:DATA-ID=\"com.apple.hls.chapters\",\
+             URI=\"/streams/s1/chapters.json?token=t0\"\n"
+        ));
+        // Without chapters, nothing.
+        let text = master_variants(&conversion_of(Adaptation::Fixed), &address());
+        assert!(!text.contains("SESSION-DATA"));
+    }
+
+    #[test]
+    fn apples_chapter_document_numbers_and_times_each_chapter_in_seconds() {
+        assert_eq!(
+            apple_chapter_document(&chapters()),
+            serde_json::json!([
+                {
+                    "chapter": 1,
+                    "start-time": 0.0,
+                    "duration": 433.224,
+                    "titles": [{ "title": "A Day in a Life" }],
+                },
+                { "chapter": 2, "start-time": 433.224, "duration": 1029.316 },
+            ])
+        );
+        // A title per language the file names it in, its language with it.
+        let title = |language: &str, title: &str| klapz_core::chapter::ChapterTitle {
+            language: language.to_owned(),
+            title: title.to_owned(),
+        };
+        let named = [StreamChapter {
+            start_ms: 0,
+            end_ms: 10_000,
+            title: Some("Teil 1".to_owned()),
+            titles: vec![title("de", "Teil 1"), title("fr", "Partie 1")],
+        }];
+        assert_eq!(
+            apple_chapter_document(&named)[0]["titles"],
+            serde_json::json!([
+                { "language": "de", "title": "Teil 1" },
+                { "language": "fr", "title": "Partie 1" },
+            ])
+        );
+    }
+
+    #[test]
+    fn a_dash_stream_signals_each_chapter_by_a_scte35_start_and_end() {
+        let chapters = chapters();
+        let text = dash_manifest(&DashManifest {
+            address: &address(),
+            duration_ms: 7_200_000,
+            segment_seconds: 5,
+            pictures: &[COPIED],
+            audio_bandwidth: 256_000,
+            audio_copied: true,
+            written: WRITTEN,
+            subtitle: None,
+            chapters: &chapters,
+            markers: &[],
+        });
+        let stream = text.find("<EventStream").unwrap();
+        // A period lists its events before its adaptation sets.
+        assert!(stream > text.find("<Period").unwrap());
+        assert!(stream < text.find("<AdaptationSet").unwrap());
+        assert!(text.contains(
+            r#"<EventStream schemeIdUri="urn:scte:scte35:2013:xml" timescale="1000" xmlns:scte35="http://www.scte.org/schemas/35/2016">"#
+        ));
+        assert_eq!(text.matches("<Event ").count(), 4);
+        assert!(text.contains(r#"<Event presentationTime="0" duration="433224" id="1">"#));
+        assert!(text.contains(
+            r#"<scte35:SegmentationDescriptor segmentationEventId="1" segmentationTypeId="32" segmentationDuration="38990160"/>"#
+        ));
+        // The end shares its start's segmentation event, at the time it ends.
+        assert!(text.contains(r#"<Event presentationTime="433224" id="2">"#));
+        assert!(text.contains(r#"<scte35:SpliceTime ptsTime="38990160"/>"#));
+        assert!(text.contains(
+            r#"<scte35:SegmentationDescriptor segmentationEventId="1" segmentationTypeId="33"/>"#
+        ));
+        assert!(text.contains(r#"<Event presentationTime="1462540" id="4">"#));
+        assert_eq!(scte35_chapters(&[]), "");
+    }
+
     #[test]
     fn the_playlist_predicts_every_segment_from_the_duration() {
         // Soul: 6_031_568 ms at 10s segments, as captured from the reference.
@@ -1759,6 +2111,7 @@ mod tests {
             },
             &address(),
             0,
+            &[],
         );
         assert!(playlist.starts_with(
             "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-ALLOW-CACHE:NO\n#EXT-X-MEDIA-SEQUENCE:0\n"
@@ -1783,6 +2136,7 @@ mod tests {
             },
             &address(),
             2,
+            &[],
         );
         assert!(playlist.contains("/streams/s1/2/00002.ts?token=t0\n"));
         assert!(!playlist.contains("00003.ts"));
@@ -1806,7 +2160,7 @@ mod tests {
             total_ms: 0,
             segment_seconds: 10,
         };
-        let running = hls_playlist(&output, &address(), 0);
+        let running = hls_playlist(&output, &address(), 0, &[]);
         assert!(running.contains("#EXT-X-TARGETDURATION:13\n"));
         assert!(running.contains("#EXTINF:9.000000, nodesc\n/streams/s1/0/00000.ts?token=t0\n"));
         assert!(!running.contains("ENDLIST"));
@@ -1816,9 +2170,109 @@ mod tests {
                 ..output
             },
             &address(),
-            0
+            0,
+            &[]
         )
         .ends_with("#EXT-X-ENDLIST\n"));
+    }
+
+    fn marker(
+        id: i64,
+        kind: MarkerKind,
+        start_ms: i64,
+        end_ms: Option<i64>,
+        is_final: bool,
+    ) -> Marker {
+        Marker {
+            id: klapz_core::MarkerId::new(id),
+            item: klapz_core::RatingKey::new(1),
+            kind,
+            owner: None,
+            start_ms,
+            end_ms,
+            is_final,
+            version: Some(1),
+            title: None,
+            color: None,
+        }
+    }
+
+    fn markers() -> Vec<Marker> {
+        vec![
+            marker(7, MarkerKind::Intro, 30_000, Some(90_500), false),
+            marker(8, MarkerKind::Credits, 2_442_257, Some(2_467_160), true),
+            // A point announces nothing a player could skip.
+            marker(9, MarkerKind::Credits, 1_000, None, false),
+        ]
+    }
+
+    #[test]
+    fn a_dash_manifest_announces_each_kind_of_marker_as_an_event_stream() {
+        let text = dash_manifest(&DashManifest {
+            address: &address(),
+            duration_ms: 2_467_160,
+            segment_seconds: 5,
+            pictures: &[COPIED],
+            audio_bandwidth: 256_000,
+            audio_copied: true,
+            written: WRITTEN,
+            subtitle: None,
+            markers: &markers(),
+            chapters: &[],
+        });
+        assert!(text.contains(r#"xmlns:marker="urn:klapz:marker""#));
+        assert!(text.contains(
+            "\t\t<EventStream schemeIdUri=\"urn:klapz:marker\" value=\"intro\" timescale=\"1000\">\n\
+             \t\t\t<Event id=\"7\" presentationTime=\"30000\" duration=\"60500\"/>\n\
+             \t\t</EventStream>\n"
+        ));
+        assert!(text.contains(
+            "\t\t<EventStream schemeIdUri=\"urn:klapz:marker\" value=\"credits\" timescale=\"1000\">\n\
+             \t\t\t<Event id=\"8\" presentationTime=\"2442257\" duration=\"24903\" marker:final=\"true\"/>\n\
+             \t\t</EventStream>\n\
+             \t\t<AdaptationSet"
+        ));
+        // Before the adaptation sets, as the schema orders a period's children.
+        assert!(text.find("<EventStream") < text.find("<AdaptationSet"));
+        assert_eq!(text.matches("<Event ").count(), 2);
+        let without = dash_manifest(&DashManifest {
+            address: &address(),
+            duration_ms: 2_467_160,
+            segment_seconds: 5,
+            pictures: &[COPIED],
+            audio_bandwidth: 256_000,
+            audio_copied: true,
+            written: WRITTEN,
+            subtitle: None,
+            markers: &[],
+            chapters: &[],
+        });
+        assert!(!without.contains("EventStream"));
+    }
+
+    #[test]
+    fn an_hls_rendition_dates_its_markers_from_the_epoch_at_the_media_start() {
+        let playlist = hls_playlist(
+            &Output {
+                segments: Vec::new(),
+                ended: false,
+                total_ms: 2_467_160,
+                segment_seconds: 10,
+            },
+            &address(),
+            0,
+            &markers(),
+        );
+        assert!(playlist.starts_with(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-ALLOW-CACHE:NO\n#EXT-X-MEDIA-SEQUENCE:0\n\
+             #EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:00:00.000Z\n\
+             #EXT-X-DATERANGE:ID=\"marker-7\",CLASS=\"urn:klapz:marker\",\
+             START-DATE=\"1970-01-01T00:00:30.000Z\",DURATION=60.500,X-KIND=\"intro\"\n\
+             #EXT-X-DATERANGE:ID=\"marker-8\",CLASS=\"urn:klapz:marker\",\
+             START-DATE=\"1970-01-01T00:40:42.257Z\",DURATION=24.903,X-KIND=\"credits\",X-FINAL=\"YES\"\n\
+             #EXTINF:10, nodesc\n"
+        ), "{playlist}");
+        assert_eq!(epoch_date(90_061_001), "1970-01-02T01:01:01.001Z");
     }
 
     #[test]
@@ -1883,6 +2337,8 @@ mod tests {
             subtitle: None,
             subtitle_formats: Vec::new(),
             position_ms: 0,
+            markers: Vec::new(),
+            chapters: Vec::new(),
             asked_at: Instant::now(),
         }
     }

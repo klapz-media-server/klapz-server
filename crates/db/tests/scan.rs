@@ -17,13 +17,13 @@ use klapz_core::metadata::{
 use klapz_core::page::Window;
 use klapz_core::scan::{
     AnalysisProgress, MediaTask, NewItem, NewMedia, NewPart, NewSidecar, QueueFilter,
-    ScanRepository, ShowKey, Stored, TaskSwitch,
+    ScanRepository, ShowKey, Stored, TaskScope, TaskSwitch,
 };
 use klapz_core::settings::Switch;
 use klapz_core::testing::read_queued;
 use klapz_db::entity::{
-    item_marker, item_title_word, library_section, media, media_stream, media_task, metadata_item,
-    subtitle_offset, track_choice,
+    item_chapter_title, item_marker, item_title_word, library_section, media, media_stream,
+    media_task, metadata_item, subtitle_offset, track_choice,
 };
 use klapz_db::{SqlLibraryRepository, SqlMetadataRepository, SqlScanRepository};
 use klapz_scanner::report::Analysis;
@@ -223,6 +223,87 @@ async fn a_scanned_file_keeps_both_hashes_ffprobe_printed() {
     assert_eq!(
         files[0].open_subtitles_hash.as_deref(),
         Some("eaa2ddfe303480ac")
+    );
+}
+
+#[tokio::test]
+async fn a_scanned_chapter_keeps_its_title_in_every_language_its_file_names_it() {
+    use klapz_scanner::report::{Chapter, ChapterTitle};
+    let (connection, scan, metadata) = seeded().await;
+    let title = |language: &str, title: &str| ChapterTitle {
+        language: language.to_owned(),
+        title: title.to_owned(),
+    };
+    let mut analysis = probe("soul");
+    analysis.chapters = vec![
+        Chapter {
+            index: 1,
+            start_ms: 0,
+            end_ms: 433_224,
+            title: Some("Teil 1".to_owned()),
+            start_us: Some(0),
+            declared_title: Some("Teil 1".to_owned()),
+            // As ffmpeg-plex prints them: ISO 639-2, BCP 47, two spellings of French.
+            titles: vec![
+                title("fre", "Partie"),
+                title("fr", "Partie 1"),
+                title("en-GB", "Part 1"),
+                title("ger", "Teil 1"),
+                title("und", "?"),
+            ],
+        },
+        Chapter {
+            index: 2,
+            start_ms: 433_224,
+            end_ms: 1_462_540,
+            title: None,
+            start_us: Some(433_224_000),
+            declared_title: None,
+            titles: Vec::new(),
+        },
+    ];
+    let key = scanned(&scan, FILMS, soul_with(&analysis), Some(&analysis)).await;
+
+    let chapters = metadata.chapters(&[key]).await.unwrap();
+    assert_eq!(chapters.len(), 2);
+    assert_eq!(chapters[0].title.as_deref(), Some("Teil 1"));
+    let stored: Vec<_> = chapters[0]
+        .titles
+        .iter()
+        .map(|title| (title.language.as_str(), title.title.as_str()))
+        .collect();
+    // Stored as a track's language is, one row per language, the last spelling read standing.
+    assert_eq!(
+        stored,
+        [("de", "Teil 1"), ("en-GB", "Part 1"), ("fr", "Partie 1")]
+    );
+    assert!(chapters[1].titles.is_empty());
+    let refetched = metadata.chapter(chapters[0].id).await.unwrap().unwrap();
+    assert_eq!(refetched.titles, chapters[0].titles);
+
+    // Read again, the file's titles replace the ones stored, a language it no longer names gone.
+    analysis.chapters[0].titles = vec![title("eng", "Part One")];
+    let part = scan.known_parts(FILMS, "").await.unwrap()[0].part;
+    scan.queue_again(&[part], NOW + 1).await.unwrap();
+    read_queued(&scan, FILMS, NOW + 1, |_| Some(analysis.clone()))
+        .await
+        .unwrap();
+    let chapters = metadata.chapters(&[key]).await.unwrap();
+    let stored: Vec<_> = chapters[0]
+        .titles
+        .iter()
+        .map(|title| (title.language.as_str(), title.title.as_str()))
+        .collect();
+    assert_eq!(stored, [("en", "Part One")]);
+
+    // They go with their item.
+    scan.remove_parts(&[part]).await.unwrap();
+    assert_eq!(
+        item_chapter_title::Entity::find()
+            .count(&connection)
+            .await
+            .unwrap(),
+        0
     );
 }
 
@@ -865,6 +946,94 @@ async fn a_task_turned_off_is_left_where_it_is_off() {
 }
 
 #[tokio::test]
+async fn a_task_asked_for_is_taken_first_and_wherever_it_is_off() {
+    let (_, scan, _) = seeded().await;
+    scan.add_item(FILMS, soul(), NOW).await.unwrap();
+    let first = scan.add_item(SERIES, bull(1, None), NOW + 1).await.unwrap();
+    let second = scan.add_item(SERIES, bull(2, None), NOW + 2).await.unwrap();
+    for file in scan
+        .queued_files(10, &QueueFilter::default())
+        .await
+        .unwrap()
+    {
+        scan.store_headers(&file, Some(&probe("soul")), NOW + 3)
+            .await
+            .unwrap();
+    }
+    let thumbnails = |server| QueueFilter {
+        task: Some(MediaTask::PreviewThumbnails),
+        switches: vec![TaskSwitch {
+            task: MediaTask::PreviewThumbnails,
+            switch: Switch {
+                server,
+                except: Vec::new(),
+            },
+        }],
+        ..QueueFilter::default()
+    };
+    let taken = |filter: QueueFilter| {
+        let scan = &scan;
+        async move {
+            scan.queued_files(10, &filter)
+                .await
+                .unwrap()
+                .iter()
+                .map(|file| file.path.rsplit(['/', '\\']).next().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(taken(thumbnails(false)).await, Vec::<String>::new());
+
+    let episode = TaskScope {
+        section: SERIES,
+        item: Some(second),
+    };
+    assert_eq!(
+        scan.request_tasks(episode, &[MediaTask::PreviewThumbnails], NOW + 4)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(taken(thumbnails(false)).await, ["Bull S05E02.mkv"]);
+    assert_eq!(
+        taken(thumbnails(true)).await,
+        ["Bull S05E02.mkv", "Soul.mkv", "Bull S05E01.mkv"],
+        "asked for, it goes before what was queued earlier"
+    );
+
+    // An item of another library is no file of this one.
+    let elsewhere = TaskScope {
+        section: FILMS,
+        item: Some(first),
+    };
+    assert_eq!(
+        scan.request_tasks(elsewhere, &[MediaTask::Packets], NOW + 5)
+            .await
+            .unwrap(),
+        0
+    );
+    let library = TaskScope {
+        section: SERIES,
+        item: None,
+    };
+    assert_eq!(
+        scan.request_tasks(library, &[MediaTask::Headers], NOW + 5)
+            .await
+            .unwrap(),
+        2
+    );
+    let headers: Vec<MediaTask> = scan
+        .queued_files(10, &QueueFilter::default())
+        .await
+        .unwrap()
+        .iter()
+        .filter(|file| file.section == SERIES)
+        .map(|file| file.task)
+        .collect();
+    assert_eq!(headers, [MediaTask::Headers, MediaTask::Headers]);
+}
+
+#[tokio::test]
 async fn a_read_of_a_file_that_changed_since_is_not_stored() {
     let (_, scan, metadata) = seeded().await;
     let key = scan.add_item(FILMS, soul(), NOW).await.unwrap();
@@ -1173,10 +1342,34 @@ impl klapz_core::scan::MediaAnalyzer for BullReader {
         self.reads.lock().unwrap().push("packets");
         Ok(probe("bull_s05e01").deep.unwrap())
     }
+
+    async fn fingerprint(
+        &self,
+        _file: &klapz_core::files::FileLocation,
+        _from_ms: u64,
+        _length_ms: u64,
+    ) -> Result<klapz_scanner::report::Fingerprint, klapz_core::scan::AnalyzeError> {
+        unreachable!("the queue does not detect")
+    }
+
+    async fn frame_signals(
+        &self,
+        _file: &klapz_core::files::FileLocation,
+        _from_ms: u64,
+    ) -> Result<klapz_scanner::report::FrameSignals, klapz_core::scan::AnalyzeError> {
+        unreachable!("the queue does not detect")
+    }
 }
 
 #[async_trait::async_trait]
 impl klapz_core::scan::MediaExtractor for BullReader {
+    async fn preview_thumbnails(
+        &self,
+        _hash: &klapz_core::scan::ContentHash,
+    ) -> Option<klapz_core::scan::PreviewThumbnails> {
+        None
+    }
+
     async fn extract_subtitles(
         &self,
         _file: &klapz_core::files::FileLocation,

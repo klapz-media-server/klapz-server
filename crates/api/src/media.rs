@@ -247,6 +247,28 @@ impl File {
         self.0.open_subtitles_hash.as_deref()
     }
 
+    /// The thumbnails a player shows while seeking, once the analysis made them (the
+    /// `PREVIEW_THUMBNAILS` activity). Null until then, and for a file without video.
+    async fn preview_thumbnails(
+        &self,
+        context: &Context<'_>,
+    ) -> Result<Option<PreviewThumbnailsObject>> {
+        let Some(hash) = self
+            .0
+            .content_hash
+            .as_deref()
+            .and_then(klapz_core::scan::ContentHash::parse)
+        else {
+            return Ok(None);
+        };
+        let kept = context
+            .data::<crate::schema::ApiContext>()?
+            .scans
+            .preview_thumbnails(&hash)
+            .await;
+        Ok(kept.map(|thumbnails| PreviewThumbnailsObject { hash, thumbnails }))
+    }
+
     /// Whether the file embeds a cover image.
     async fn has_thumbnail(&self) -> bool {
         self.0.layout.has_thumbnail
@@ -409,6 +431,36 @@ fn pick(tracks: Vec<MediaStream>, id: Option<StreamId>) -> Option<Track> {
 /// library, not to the one answering the request.
 pub(crate) fn filename_of(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// Where thumbnails are served, below which a content's are named by its hash.
+pub const PREVIEWS_PREFIX: &str = "/previews/";
+
+/// A file's seeking thumbnails: a small picture every `intervalMs` from the start.
+#[derive(Debug)]
+pub struct PreviewThumbnailsObject {
+    hash: klapz_core::scan::ContentHash,
+    thumbnails: klapz_core::scan::PreviewThumbnails,
+}
+
+#[Object(name = "PreviewThumbnails")]
+impl PreviewThumbnailsObject {
+    /// Where they are served: `{url}/{milliseconds}` answers the JPEG shown nearest that time
+    /// in the file, at most 320×240. Every copy of a file shares them, and an address never
+    /// changes what it answers, so a client may cache one for good.
+    async fn url(&self) -> String {
+        format!("{PREVIEWS_PREFIX}{}", self.hash.as_str())
+    }
+
+    /// How far apart they are, in milliseconds.
+    async fn interval_ms(&self) -> u32 {
+        self.thumbnails.interval_ms
+    }
+
+    /// How many there are: the first at 0, the last at `(count - 1) × intervalMs`.
+    async fn count(&self) -> u32 {
+        self.thumbnails.picture_count
+    }
 }
 
 /// A track: a video, audio or subtitle stream.

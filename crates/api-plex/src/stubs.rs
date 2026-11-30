@@ -57,12 +57,10 @@ fn stub(methods: u8) -> MethodRouter<PlexState> {
     router
 }
 
-/// The 59 stub operations, across 47 paths.
+/// The 56 stub operations, across 44 paths.
 const STUBS: &[(&str, u8)] = &[
     ("/:/eventsource/notifications", verb::GET),
     ("/:/prefs/get", verb::GET),
-    ("/:/websocket/notifications", verb::GET),
-    ("/activities/{activityId}", verb::DELETE),
     ("/butler", verb::GET | verb::POST | verb::DELETE),
     ("/butler/{task}", verb::POST | verb::DELETE),
     ("/downloadQueue", verb::POST),
@@ -100,7 +98,6 @@ const STUBS: &[(&str, u8)] = &[
         verb::GET,
     ),
     ("/library/metadata/{ids}/file", verb::GET),
-    ("/library/metadata/{ids}/index", verb::PUT),
     ("/library/metadata/{ids}/media/{mediaItem}", verb::DELETE),
     (
         "/library/metadata/{ids}/{element}",
@@ -138,7 +135,7 @@ const STUBS: &[(&str, u8)] = &[
     ),
 ];
 
-/// Adds 59 stub operations across 47 paths.
+/// Adds 56 stub operations across 44 paths.
 pub fn add_routes(router: Router<PlexState>) -> Router<PlexState> {
     STUBS.iter().fold(router, |router, (path, methods)| {
         router.route(path, stub(*methods))

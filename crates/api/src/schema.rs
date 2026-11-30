@@ -67,6 +67,20 @@ impl ApiContext {
             locks: &self.session_locks,
         }
     }
+
+    /// The paths of a library's roots, which bound where its files may be read.
+    pub(crate) async fn root_paths(
+        &self,
+        section: klapz_core::SectionId,
+    ) -> std::result::Result<Vec<String>, klapz_core::library::LibraryError> {
+        Ok(self
+            .library
+            .roots_for(&[section])
+            .await?
+            .into_iter()
+            .map(|root| root.path)
+            .collect())
+    }
 }
 
 /// Anything that can be refetched by its global identifier.
@@ -125,6 +139,8 @@ pub enum Node {
     Chapter(crate::chapter::ChapterObject),
     /// A trailer, a deleted scene or a featurette that comes with an item.
     Extra(crate::extra::ExtraObject),
+    /// Work the server is doing on a file, in the background.
+    Activity(crate::activity::ActivityObject),
 }
 
 /// Default page size when the client requests neither end of a range.
@@ -258,6 +274,9 @@ impl Query {
                     .map(|session| {
                         Node::PlaybackSession(crate::playback::PlaybackSessionObject(session))
                     }))
+            }
+            crate::activity::ACTIVITY_TYPE => {
+                Ok(crate::activity::activity_node(context, global.key)?.map(Node::Activity))
             }
             crate::history::HISTORY_ENTRY_TYPE => Ok(crate::history::visible_entry(
                 context,
@@ -498,6 +517,23 @@ impl Query {
         last: Option<i32>,
     ) -> Result<crate::playback::PlaybackConnection> {
         crate::playback::sessions(context, status, after, before, first, last).await
+    }
+
+    /// What the server is doing to files in the background — reading their headers,
+    /// measuring their packets, extracting their subtitles, making their seeking thumbnails —
+    /// oldest first. A library's admins and the owners see those of its files; anyone else
+    /// sees none. Each is listed while its work runs, and gone once it ends.
+    async fn activities(
+        &self,
+        context: &Context<'_>,
+        #[graphql(desc = "Return activities after this cursor.")] after: Option<String>,
+        #[graphql(desc = "Return activities before this cursor.")] before: Option<String>,
+        #[graphql(desc = "Return at most this many activities from the start of the range.")]
+        first: Option<i32>,
+        #[graphql(desc = "Return at most this many activities from the end of the range.")]
+        last: Option<i32>,
+    ) -> Result<crate::activity::ActivityConnection> {
+        crate::activity::activities(context, after, before, first, last).await
     }
 
     /// What was watched, one entry per viewing: each playback that reached 90% of the

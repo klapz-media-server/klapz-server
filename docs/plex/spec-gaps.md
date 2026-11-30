@@ -1020,6 +1020,63 @@ and until its packets are measured, its rates and durations are the declared one
 deep analysis then overwrites in place: the tracks keep their ids and what viewers chose of
 them.
 
+### Activities, and the notification socket
+
+What the analysis does to a file is an activity while it runs (`activities` on the official
+API): its headers read, its packets measured, its subtitles extracted, its seeking thumbnails
+made. `GET /activities` lists those of the libraries the caller administers; a reader of a
+library sees none. Not captured: the reference was idle whenever it was measured, so the
+element is the spec's (`uuid`, `type`, `cancellable`, `userID`, `title`, `subtitle`,
+`progress`) and the rest comes from the binary and Plex Web.
+
+- **Plex Web shows an activity only for a `type` on its own list** (`media.generate.bif`,
+  `library.update.item.metadata`, `subtitle.download` and seventeen others) and draws `title:
+  subtitle`. Headers and packets are published as `library.update.item.metadata`, the
+  reference's activity for a new item whose media it analyzes, titled `Analyzing Media` and
+  `Deep Analysis` as its binary names them; thumbnails as `media.generate.bif`, *Generating
+  video preview thumbnails*. The reference has no activity for extracting subtitles, so ours is
+  `subtitle.download`, *Extracting Subtitles*: the only subtitle type Plex Web shows. `subtitle`
+  names the film, or the episode as the spec's example does, `Firefly S01 E05`.
+- **`uuid` is the activity's number** on the official API, not a UUID; clients only compare it.
+  `userID` is 1, the owner of the server the caller sees. `progress` is `-1`, which the spec
+  reads as indeterminate: none of this work reports how far it is.
+- **Nothing is cancellable.** Stopping a task would leave it queued, to start again at once, so
+  `DELETE /activities/{uuid}` answers `400` for one the caller sees and `404` otherwise, as the
+  spec says of an activity that cannot be cancelled and of an unknown one.
+- **Plex Web fetches `/activities` once its notification socket opens**, then follows
+  `activity` notifications (`started`, `updated`, `ended`). It connects to
+  `/:/websockets/notifications`, with an `s` the spec's `/:/websocket/notifications` lacks; both
+  are served. The socket sends `{"NotificationContainer": {"type": "activity", "size": 1,
+  "ActivityNotification": [{"event", "uuid", "Activity"}]}}` and nothing else: no timeline,
+  playing or status notification. It looks for changes every second, so work shorter than that —
+  most files' headers — is never announced, and it closes after five minutes, since it holds the
+  caller it opened with; Plex Web opens another. Opening it sets Plex Web's
+  `hasEventConnection`, which otherwise only stops it polling a subtitle download (none here)
+  and reconnecting when the primary server changes.
+
+### Asking for an analysis, or for thumbnails
+
+`PUT /library/metadata/{ids}/analyze`, `PUT /library/sections/{id}/analyze` and
+`PUT /library/metadata/{ids}/index` bind onto the official API's `runMediaTasks`, which also
+asks for a file's deep analysis and its subtitles extracted, which Plex has no route for. Each
+answers `200` with an empty body at once, as the reference's do, and the work shows in
+`/activities` when its turn comes.
+
+- **What is asked for goes first, and runs whatever the settings say.** It is taken before the
+  work of its kind a scan queued, and done even where `analysis.deep`, `analysis.subtitles` or
+  `analysis.preview_thumbnails` is off for the library; a library waiting for its next scan,
+  after a cancel or a file it could not open, is read again. On the reference, `analyze` runs
+  the scanner at once on the item and calls `index`, `chapterThumbs` and `intro` after it.
+- **An analysis reads the headers again**, which then queue what they call for as after a scan:
+  packets, subtitles, thumbnails, each where the library's settings turn it on. The reference
+  rewrote nothing for a file that had not changed (`docs/plex/scanner/analysis.md`, §1).
+- **`index` makes what is missing and nothing else.** `force=1` remakes nothing, as measured:
+  the reference skips a part whose `index-sd.bif` exists, forced or not. What is extracted is
+  kept by content, so a file whose copy has its thumbnails has them too.
+- An item the caller does not administer, or that does not exist, answers `404`; a music or
+  photo library's `analyze` answers `501`, as its scan does. `thumbOffset` and `artOffset`,
+  which place the posters the reference generates, change nothing: none is generated here.
+
 ### Playing a file
 
 **Direct Play.** With `hasMDE=1&directPlay=1` the reference answers `decision="directplay"` for
@@ -1555,12 +1612,43 @@ a bookmark. A marker of the work edited by hand loses its `version`. Ours, not m
 credits alone are final, every marker but a bookmark has an end, and a title or colour is a
 bookmark's.
 
-**Imported, not detected.** `PUT /library/metadata/{ids}/intro` and `/credits`, which start the
-detection on an item, and `DELETE /library/sections/{id}/intros` are `deferred` with the rest of
-the analysis. A re-import replaces the work's markers, edits included, and leaves the viewers'
-bookmarks: they are keyed by item without a foreign key, as playlist entries are. 51 credits of the
-reference library end before they start — at 50 to 72% of it, all written within three hours of
-one day by detection version 4; they are imported and published as stored.
+**Imported, and detected.** The reference's markers are imported; what a scan adds is detected
+here (`core::detection`, `docs/scanner/analysis.md` §6 and §7) and written beside them with its
+own `version` (`1`), and a marker set by hand or imported is never replaced. A chapter whose
+title names an intro or credits, in whatever language (`Intro`, `Générique de fin`, `Abspann`,
+`エンディング`), gives that marker without the file being read, which the reference does not
+do (§7, *From chapters*). A re-import replaces
+the work's markers, edits included, and leaves the viewers' bookmarks: they are keyed by item
+without a foreign key, as playlist entries are. 51 credits of the reference library end before
+they start — at 50 to 72% of it, all written within three hours of one day by detection version
+4; they are imported and published as stored. `DELETE /library/sections/{id}/intros` stays
+`deferred`.
+
+**Detection on demand**, `PUT /library/metadata/{ids}/intro` and `…/credits`, binds onto the
+official API's `detectMarkers` (`force`, `kinds`):
+
+| Request | Reference | Here |
+| --- | --- | --- |
+| `PUT …/{episode}/intro` | `404` (measured): intros are found on a season or a series | Same |
+| `PUT …/{season or series}/intro` | starts the detection of the season, `200` (binary; not run: the test libraries have no `enableIntroMarkerGeneration`) | `200`, empty `text/html`, at once; the season compared in the background |
+| `PUT …/{film}/intro` | not measured | `404`: a film has no intro to find |
+| `PUT …/{item}/credits` on a library without the setting | `403` (measured) | `403` when `markers.credits.enabled` is off for the library (its own value, else the server's) |
+| `PUT …/{item}/credits?force=1&manual=1` | starts the credits detection (binary) | `200` at once; a film, an episode, or every episode of a season or series |
+| `force=1` | re-runs what is up to date (binary: *Skipping … Already up to date*) | what detection or the import found is looked for again and replaced; never a marker set by hand |
+| `threshold` (`…/intro`), `manual` (`…/credits`) | tune the reference's run | change nothing |
+
+**A library's detection settings.** `GET /library/sections/{id}/prefs` adds, after the two
+published before, `enableIntroMarkerGeneration` (series libraries) and
+`enableCreditsMarkerGeneration` (film and series libraries), type `bool`, default `true`, with the
+label and summary the reference's binary holds for them in English; the reference's test
+libraries, with the `none` agent, list neither, so the attribute values beyond `id` are inferred
+from its other `bool` settings. `PUT …/prefs` takes them as `0`, `1`, `true` or `false`, accepts
+`hidden=0` and `includeAdultContent` at its default, and answers `501`, changing nothing, for any
+other setting. Both are the official API's `Library.settings` and `updateLibrarySettings`
+(`markers.intros.enabled`, `markers.credits.enabled`), for the server's owners: a library's own
+value replaces the server's, and a caller who is not an owner reads the defaults. The server's
+values and how many items are read at once are `Server.settings`, never on the Plex surface,
+whose `/:/prefs` is refused.
 
 Every populated column of a marker's `taggings` row, and where it goes:
 
@@ -1594,6 +1682,10 @@ An item's chapters, which the spec mentions only as `includeChapters` on
 chapter of that title — eight chapters of one film all `id="76"`, the untitled tag. Ours is the
 chapter's own number, which `filter` repeats; `Chapter` is a node on the official API. The
 image address is published as imported and answers `501`: no chapter image is stored here.
+
+**Divergence, on the official API only.** A Matroska chapter's title in each of its languages is
+stored and published as `Chapter.titles` (`docs/plex/scanner/analysis.md`, *Chapters*); `tag`
+keeps the one title the reference keeps, the last display's.
 
 ### A series' theme music
 
@@ -2161,6 +2253,20 @@ a stream's URLs are tied to its secret rather than to the session's name.
 left the Plex surface: the reference's process calls back under `/video/:/transcode/session/`,
 ours under `/transcoder/{session}/{run}/`, served by the server over the transcoder and only to
 loopback.
+
+**Markers in the manifests.** The reference's manifests carry none: its players read the markers
+from the item. Ours announce the work's intros, credits and advertisements on the media's
+timeline, so that a player reading only the stream can skip them — bookmarks, the viewer's, stay
+out — and a manifest without markers is the reference's as before:
+
+| Protocol | Form |
+| --- | --- |
+| DASH | an `EventStream` per kind in the period, `schemeIdUri="urn:klapz:marker"`, `value` `intro`, `credits` or `commercial`, `timescale="1000"`; an `Event` per marker, `id` its number, `presentationTime` and `duration` in ms, final credits `marker:final="true"` (`xmlns:marker="urn:klapz:marker"`) |
+| HLS | in each rendition, `#EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:00:00.000Z` before the first segment, then an `#EXT-X-DATERANGE` per marker: `ID="marker-{n}"`, `CLASS="urn:klapz:marker"`, `START-DATE` the epoch plus its start, `DURATION` in seconds, `X-KIND`, final credits `X-FINAL="YES"` |
+
+Shaka Player reports both as timeline regions of that scheme, and hls.js reads the date ranges.
+The official API gives the same markers on the stream it started, `StreamObject.markers`, for
+direct play too, which has no manifest.
 
 ### Timelines
 

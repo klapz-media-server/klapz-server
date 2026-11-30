@@ -18,11 +18,12 @@ mod control;
 pub mod layout;
 mod walk;
 
-use klapz_scanner::report::{Analysis, DeepAnalysis};
+use klapz_scanner::report::{Analysis, DeepAnalysis, Fingerprint, FrameSignals};
 
-use crate::files::{FileLocation, FilesError, RelativePath};
+use crate::files::{FileLocation, FilesError, LibraryFiles, RelativePath};
 use crate::ids::{MediaId, PartId, RatingKey, SectionId};
 use crate::language::LanguageTag;
+use crate::library::LibraryRepository;
 use crate::settings::{self, SettingDefinition, Switch};
 
 pub use analysis::{AnalysisTools, BackgroundAnalysis};
@@ -68,9 +69,10 @@ pub enum AnalyzeError {
     Unavailable(String),
 }
 
-/// Reads one file's content: ffprobe, run by the server as a child process, in the two steps
-/// the reference also takes apart (`docs/plex/scanner/analysis.md`). Dropping a read stops it, its
-/// process included.
+/// Reads one file's content: ffprobe and ffmpeg, run by the server as child processes — its
+/// headers and packets in the two steps the reference also takes apart
+/// (`docs/plex/scanner/analysis.md`), and what intro and credits detection compares. Dropping a read
+/// stops it, its process included.
 #[async_trait::async_trait]
 pub trait MediaAnalyzer: Send + Sync + std::fmt::Debug {
     /// Tracks, codecs, chapters, and the durations and rates the file declares: its headers
@@ -84,6 +86,43 @@ pub trait MediaAnalyzer: Send + Sync + std::fmt::Debug {
         file: &FileLocation,
         duration_ms: Option<u64>,
     ) -> Result<DeepAnalysis, AnalyzeError>;
+
+    /// The Chromaprint fingerprint of the first audio track from `from_ms` over `length_ms`.
+    async fn fingerprint(
+        &self,
+        file: &FileLocation,
+        from_ms: u64,
+        length_ms: u64,
+    ) -> Result<Fingerprint, AnalyzeError>;
+
+    /// How the first video track's key frames look from `from_ms` to the end.
+    async fn frame_signals(
+        &self,
+        file: &FileLocation,
+        from_ms: u64,
+    ) -> Result<FrameSignals, AnalyzeError>;
+}
+
+/// Where a file a library recorded is, through its roots: an error saying why when it is below
+/// none of them or cannot be reached.
+pub(crate) async fn locate(
+    library: &dyn LibraryRepository,
+    files: &dyn LibraryFiles,
+    section: SectionId,
+    path: &str,
+) -> Result<FileLocation, String> {
+    let roots = library
+        .roots_for(&[section])
+        .await
+        .map_err(|error| error.to_string())?;
+    let (root, relative) = roots
+        .iter()
+        .find_map(|root| Some((root.path.as_str(), files.relative_path(&root.path, path)?)))
+        .ok_or_else(|| "below none of its library's roots".to_owned())?;
+    files
+        .locate(root, &relative)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Makes files out of a file's content and keeps them by its content hash, so that every copy
@@ -104,6 +143,16 @@ pub trait MediaExtractor: Send + Sync + std::fmt::Debug {
         file: &FileLocation,
         hash: &ContentHash,
     ) -> Result<Extraction, AnalyzeError>;
+
+    /// The seeking thumbnails kept for this content, when they were made.
+    async fn preview_thumbnails(&self, hash: &ContentHash) -> Option<PreviewThumbnails>;
+}
+
+/// A content's seeking thumbnails, as kept: a picture every `interval_ms` from the start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreviewThumbnails {
+    pub picture_count: u32,
+    pub interval_ms: u32,
 }
 
 /// What an extraction came to.
@@ -180,6 +229,42 @@ impl MediaTask {
             Self::PreviewThumbnails => Some(&settings::PREVIEW_THUMBNAILS),
         }
     }
+}
+
+/// Names a task under way for as long as the process runs: a sequence, kept nowhere, so that
+/// a task done again later is another activity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ActivityId(i64);
+
+impl ActivityId {
+    #[must_use]
+    pub const fn new(id: i64) -> Self {
+        Self(id)
+    }
+
+    #[must_use]
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+/// A task being done on a file now, from the queue or because a player waits for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Activity {
+    pub id: ActivityId,
+    pub task: MediaTask,
+    pub section: SectionId,
+    pub part: PartId,
+    /// Unix seconds.
+    pub started_at: i64,
+}
+
+/// The files a request for tasks covers: every file of a library, or of one of its items — a
+/// film, an episode, or every episode of a season or a series.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskScope {
+    pub section: SectionId,
+    pub item: Option<RatingKey>,
 }
 
 /// Where an optional task is done.
@@ -346,8 +431,19 @@ pub trait ScanRepository: Send + Sync + std::fmt::Debug {
     /// place of whatever task they had left.
     async fn queue_again(&self, parts: &[PartId], now: i64) -> Result<(), ScanError>;
 
+    /// Queues `tasks` on the files of `scope` as asked for: each taken before the tasks of its
+    /// kind nobody asked for, and whether or not its kind is turned on for the library. A task
+    /// queued already becomes asked for. How many files it covers.
+    async fn request_tasks(
+        &self,
+        scope: TaskScope,
+        tasks: &[MediaTask],
+        now: i64,
+    ) -> Result<u64, ScanError>;
+
     /// Up to `limit` queued tasks, of distinct files, each a file's first task the filter
-    /// lets through: by [`MediaTask`]'s order, then each in the order it was queued.
+    /// lets through: by [`MediaTask`]'s order, then those asked for, then each in the order it
+    /// was queued.
     async fn queued_files(
         &self,
         limit: usize,

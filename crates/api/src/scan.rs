@@ -255,7 +255,7 @@ pub(crate) async fn read_media_file(
 
 /// The library `id` names, when the caller administers it: scanning writes to it, as an edit
 /// does. Anything else answers as if it did not exist.
-async fn administered(context: &Context<'_>, id: &ID) -> Result<Option<Library>> {
+pub(crate) async fn administered(context: &Context<'_>, id: &ID) -> Result<Option<Library>> {
     let Some(section) = GlobalId::decode(id)
         .ok()
         .filter(|decoded| decoded.type_name == LIBRARY_TYPE)

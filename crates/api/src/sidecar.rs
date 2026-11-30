@@ -90,12 +90,8 @@ impl Placed {
     async fn source(&self, context: &Context<'_>, path: &str) -> Result<SidecarSource> {
         let roots = context
             .data::<ApiContext>()?
-            .library
-            .roots_for(&[self.item.section_id])
-            .await?
-            .into_iter()
-            .map(|root| root.path)
-            .collect();
+            .root_paths(self.item.section_id)
+            .await?;
         Ok(SidecarSource {
             path: path.to_owned(),
             media_path: self.file.path.clone(),

@@ -48,6 +48,11 @@ IMPLEMENTED = frozenset(
         "/library/metadata/{ids}",
         "/library/metadata/{ids}/marker",
         "/library/metadata/{ids}/marker/{marker}",
+        "/library/metadata/{ids}/intro",
+        "/library/metadata/{ids}/analyze",
+        "/library/metadata/{ids}/index",
+        "/library/sections/{sectionId}/analyze",
+        "/library/metadata/{ids}/credits",
         "/library/metadata/{ids}/extras",
         "/library/metadata/{ids}/nearest",
         "/library/metadata/{ids}/tree",
@@ -73,6 +78,8 @@ IMPLEMENTED = frozenset(
         "/updater/check",
         "/hubs/sections/{sectionId}",
         "/activities",
+        "/activities/{activityId}",
+        "/:/websocket/notifications",
         "/photo/:/transcode",
         "/{transcodeType}/:/transcode/universal/fallback",
         "/playQueues",
@@ -195,6 +202,15 @@ IMPLEMENTED = frozenset(
 # Status and notes are written here rather than carried over from the file, since there is no
 # spec row for the carry-over to key on. Each is described in docs/plex/spec-gaps.md.
 OFF_SPEC = (
+    (
+        "partial",
+        "GET",
+        "/:/websockets/notifications",
+        "user",
+        "Connect to WebSocket, at the address Plex Web uses",
+        "The spec's `/:/websocket/notifications` with an `s`, which is where Plex Web connects. "
+        "`activity` notifications only (`activities.rs`).",
+    ),
     (
         "partial",
         "GET",
@@ -379,9 +395,6 @@ DEFERRED_PATHS = (
     "/library/caches",
     "/indexes",
     "/intros",
-    # Intro and credits detection, run on one item; the markers it would write are imported.
-    "/metadata/{ids}/intro",
-    "/metadata/{ids}/credits",
 )
 
 ROW_RE = re.compile(

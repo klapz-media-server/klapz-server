@@ -204,13 +204,7 @@ pub async fn subtitle_request(
     if caller.libraries.role(item.section_id).is_none() {
         return Err(SubtitleRefusal::NotFound);
     }
-    let roots: Vec<String> = api
-        .library
-        .roots_for(&[item.section_id])
-        .await?
-        .into_iter()
-        .map(|root| root.path)
-        .collect();
+    let roots = api.root_paths(item.section_id).await?;
     let origin = if stream.translation.is_some() {
         let streams = tracks_of(api, &[file.id]).await?;
         let track = stream_track(&stream, &streams, &file, &roots, work_of(&item).as_deref());

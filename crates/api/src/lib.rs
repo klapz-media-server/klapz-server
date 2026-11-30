@@ -10,6 +10,7 @@
 
 pub mod access;
 pub mod account;
+pub mod activity;
 pub mod artwork;
 pub mod backdrop;
 pub mod chapter;
@@ -18,6 +19,7 @@ pub mod collection;
 pub mod common;
 pub mod cursor;
 pub mod date_time;
+pub mod detection;
 pub mod edit;
 pub mod extra;
 pub mod favorite;

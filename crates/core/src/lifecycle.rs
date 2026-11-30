@@ -399,6 +399,8 @@ mod tests {
             subtitle: None,
             subtitle_formats: Vec::new(),
             position_ms: 0,
+            markers: Vec::new(),
+            chapters: Vec::new(),
             asked_at: std::time::Instant::now(),
         }
     }

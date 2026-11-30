@@ -10,16 +10,27 @@
 //! Each is made in a working directory beside where it goes, and moved there once whole: what
 //! is found in place is complete, and a run stopped halfway — dropped, or the server killed —
 //! leaves a working directory that the next start removes.
+//!
+//! `/previews/{hash}/{ms}`, where the official API's `PreviewThumbnails.url` points, answers
+//! the thumbnail shown nearest a time. As `/artwork/…`, it names what it serves by its content
+//! alone: a content hash is published only to those who may read the file, and a stranger
+//! cannot guess one.
 
 use std::future::Future;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::{Path as RoutePath, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
 use klapz_core::files::FileLocation;
-use klapz_core::scan::{AnalyzeError, ContentHash, Extraction, MediaExtractor};
-use klapz_scanner::Tools;
+use klapz_core::scan::{AnalyzeError, ContentHash, Extraction, MediaExtractor, PreviewThumbnails};
+use klapz_scanner::{PreviewIndex, Tools};
 
 use crate::analyzer::{analyze_error, TimedOut};
 
@@ -92,6 +103,36 @@ impl Extracts {
     fn content_directory(&self, hash: &ContentHash) -> PathBuf {
         let hash = hash.as_str();
         self.root.join(&hash[..2]).join(hash)
+    }
+
+    /// The index of the thumbnails kept for a content, and where they are; `None` when none
+    /// were made, or what is there cannot be read as what this server writes.
+    async fn preview_index(&self, hash: &ContentHash) -> Option<(PreviewIndex, PathBuf)> {
+        let path = self.content_directory(hash).join(PREVIEW_INDEX);
+        match PreviewIndex::read(&path).await {
+            Ok(index) => Some((index, path)),
+            Err(klapz_scanner::ScanError::File { source, .. })
+                if source.kind() == ErrorKind::NotFound =>
+            {
+                None
+            }
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "cannot read preview thumbnails");
+                None
+            }
+        }
+    }
+
+    /// The thumbnail shown nearest `at_ms`, a JPEG.
+    async fn preview_picture(&self, hash: &ContentHash, at_ms: u64) -> Option<Vec<u8>> {
+        let (index, path) = self.preview_index(hash).await?;
+        match index.picture(&path, index.nearest(at_ms)).await {
+            Ok(picture) => Some(picture),
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "cannot read a preview thumbnail");
+                None
+            }
+        }
     }
 
     /// Runs `make` into a working directory of its own unless `name` is kept for this content
@@ -176,6 +217,50 @@ impl MediaExtractor for Extracts {
             },
         )
         .await
+    }
+
+    async fn preview_thumbnails(&self, hash: &ContentHash) -> Option<PreviewThumbnails> {
+        let (index, _) = self.preview_index(hash).await?;
+        Some(PreviewThumbnails {
+            picture_count: u32::try_from(index.picture_count()).unwrap_or(u32::MAX),
+            interval_ms: index
+                .interval_ms()
+                .map_or(THUMBNAIL_INTERVAL_S * 1000, |interval| {
+                    u32::try_from(interval).unwrap_or(u32::MAX)
+                }),
+        })
+    }
+}
+
+/// A thumbnail never changes under its address, which names a content and a time.
+const CACHE_CONTROL: &str = "private, max-age=31536000, immutable";
+
+/// `/previews/{hash}/{ms}`: the thumbnail of the content `hash` shown nearest `ms`
+/// milliseconds in. The token middleware applies.
+pub fn router(extracts: Arc<Extracts>) -> Router {
+    Router::new()
+        .route("/previews/{hash}/{at_ms}", get(preview))
+        .with_state(extracts)
+}
+
+async fn preview(
+    State(extracts): State<Arc<Extracts>>,
+    RoutePath((hash, at_ms)): RoutePath<(String, String)>,
+) -> Response {
+    // Only the form the official API publishes: a name of any other shape is no path.
+    let (Some(hash), Ok(at_ms)) = (ContentHash::parse(&hash), at_ms.parse::<u64>()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match extracts.preview_picture(&hash, at_ms).await {
+        Some(picture) => (
+            [
+                (header::CONTENT_TYPE, "image/jpeg"),
+                (header::CACHE_CONTROL, CACHE_CONTROL),
+            ],
+            picture,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -277,6 +362,77 @@ mod tests {
             0,
             "neither the result nor its working directory"
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A BIF as the scan packs it: a picture every two seconds, each its number repeated.
+    fn bif(pictures: u8) -> Vec<u8> {
+        let data = 64 + (usize::from(pictures) + 1) * 8;
+        let mut bytes = vec![0x89, 0x42, 0x49, 0x46, 0x0D, 0x0A, 0x1A, 0x0A];
+        bytes.resize(64, 0);
+        bytes[12..16].copy_from_slice(&u32::from(pictures).to_le_bytes());
+        let mut offset = u32::try_from(data).unwrap();
+        for number in 0..pictures {
+            bytes.extend_from_slice(&(u32::from(number) * 2).to_le_bytes());
+            bytes.extend_from_slice(&offset.to_le_bytes());
+            offset += u32::from(number) + 1;
+        }
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        bytes.extend_from_slice(&offset.to_le_bytes());
+        for number in 0..pictures {
+            bytes.extend(std::iter::repeat_n(number, usize::from(number) + 1));
+        }
+        bytes
+    }
+
+    #[tokio::test]
+    async fn a_content_s_thumbnail_is_served_nearest_the_time_asked() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let (extracts, root) = extracts("previews");
+        let content = root.join("01").join(HASH);
+        std::fs::create_dir_all(&content).unwrap();
+        std::fs::write(content.join(PREVIEW_INDEX), bif(3)).unwrap();
+        assert_eq!(
+            extracts.preview_thumbnails(&hash()).await,
+            Some(PreviewThumbnails {
+                picture_count: 3,
+                interval_ms: 2_000
+            })
+        );
+        let missing = ContentHash::parse(&"f".repeat(40)).unwrap();
+        assert_eq!(extracts.preview_thumbnails(&missing).await, None);
+
+        let app = router(Arc::new(extracts));
+        let get = |uri: String| {
+            let app = app.clone();
+            async move {
+                let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status();
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                (status, body.to_vec())
+            }
+        };
+        assert_eq!(
+            get(format!("/previews/{HASH}/3100")).await,
+            (StatusCode::OK, vec![2, 2, 2])
+        );
+        assert_eq!(
+            get(format!("/previews/{HASH}/900")).await,
+            (StatusCode::OK, vec![0])
+        );
+        for uri in [
+            format!("/previews/{}/0", "f".repeat(40)),
+            format!("/previews/{HASH}/-1"),
+            "/previews/..%2F..%2Fsecret/0".to_owned(),
+            "/previews/0123/0".to_owned(),
+        ] {
+            assert_eq!(get(uri.clone()).await.0, StatusCode::NOT_FOUND, "{uri}");
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

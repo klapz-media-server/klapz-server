@@ -23,6 +23,10 @@ paths:
   `CLIENT_ADAPTIVE`) reaches the media engine through the `core::stream::StreamEngine` port,
   implemented by `server::streams` over the transcoder. Plex's `start.mpd` / `start.m3u8` answer
   `307` to `/streams/{id}/manifest.mpd` or `master.m3u8`: the binding builds no manifest.
+- **A stream carries its markers**, where the reference's carry none: `StreamObject.markers`
+  (bookmarks included, so direct play has them), and in a conversion's manifests the work's own
+  under `urn:klapz:marker` — a DASH `EventStream` per kind, an HLS `EXT-X-DATERANGE` per marker
+  dated from an `EXT-X-PROGRAM-DATE-TIME` of the epoch. Without markers, manifests are unchanged.
 - **A stream is read at its own address**, `/streams/{id}/…?token=<stream secret>`, never the
   account's token: players hand those URLs to components that never see the account.
 - **Transcoder callbacks** `/transcoder/{session}/{run}/…` (`server::callbacks`) carry no token

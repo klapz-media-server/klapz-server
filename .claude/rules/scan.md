@@ -70,9 +70,22 @@ reads is `.plexignore` (`MAX_IGNORE_FILE`).
   1–16), read before every round. Headers first (`MediaAnalyzer`, ≤ 1 min, always), which queue
   what the file calls for: packets (deep, ≤ 10 min, headers standing if it cannot finish),
   embedded subtitles, seeking thumbnails (BIF).
+- Seeking thumbnails are served by content hash at `/previews/{hash}/{ms}` (`server::extracts`),
+  the picture nearest the time, read from our own BIF by `klapz_scanner::PreviewIndex` (offsets
+  checked, pictures capped at 1 MiB); `MediaFile.previewThumbnails` says where, when one exists.
+- What decodes a file's video (BIF, frame signals, posters, chapter images) names libdav1d for
+  AV1 on that track (`engine::Picture`): ffmpeg's own AV1 decoder only drives hardware.
 - Subtitles and thumbnails go through `MediaExtractor` and live on disk by content hash, not in
   storage (`server::extracts`, `KLAPZ_EXTRACTS_DIR`), built in a working directory and moved in
   whole; found there, not made again for any copy; no content hash, no extraction.
+- Each task, the queue's or a player's read, is an `Activity` while it runs
+  (`ScanControl::activities`, `activities` on the official API, for a library's admins), gone
+  when its work ends, aborted included.
+- **On demand**: `runMediaTasks` (a library, a film, an episode, a season or a series; Plex's
+  `…/analyze` and `…/index`) queues tasks marked `requested` (`media_task.requested`, migration
+  `m0056`): taken before the rest of their kind, whatever their setting, the library's pause
+  lifted. Headers asked for queue their follow-ups as usual, under the settings. What is kept
+  for a content is not made again.
 - `analysis.deep`, `analysis.subtitles`, `analysis.preview_thumbnails` switch tasks on and off,
   server-wide and per library: a task switched off stays queued; a change wakes the queue
   (`ScanControl::settings_changed`).
@@ -92,6 +105,11 @@ reads is `.plexignore` (`MAX_IGNORE_FILE`).
 - Teletext: one subtitle row per page ffprobe-plex names (declared, then undeclared), sharing the
   stream's `index` (`track_rows`).
 - What ffprobe states as printed is kept beside Plex's reading (`stated`), for Jellyfin.
+- A chapter keeps its title in every language its file names it (`item_chapter_title`,
+  migration `m0054`), read from ffmpeg-plex's `title-{language}` tags, normalized as a track's
+  language and cleared a language at a time as numbered titles are; published as
+  `Chapter.titles` and in Apple's chapter document. `Chapter.title`, Plex's `tag` and
+  Jellyfin's `Name` keep the reference's one title (`docs/plex/scanner/analysis.md`, *Chapters*).
 
 Fixtures are real ffprobe output (`crates/scanner/tests/fixtures`, `crates/db/tests/scan_samples.rs`),
 captured by `tools/capture_scan_samples.py`.

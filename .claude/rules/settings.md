@@ -27,6 +27,7 @@ paths:
   server-only setting is refused there (`SERVER_ONLY`).
 - `analysis.*` switches and sizes the analysis' tasks (see the scan rule); `subtitles.translation.*`
   sets translation up (see the subtitles rule).
+- `markers.*` switches intro and credits detection and sizes it (see the detection rule).
 - A `Secret` is written and never read back: `core` seals it with AES-256-GCM under the SHA-256
   of `KLAPZ_SETTINGS_KEY` (`SettingsCipher`, the key as associated data, `v1:` and base64 of
   nonce and ciphertext) before storage sees it; `ServerSetting.value` is empty for it,

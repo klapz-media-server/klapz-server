@@ -18,18 +18,18 @@ Implementation tracker for the 260 operations in `docs/plex/openapi.json` (Plex 
 
 | Status | Operations | Share |
 | --- | --: | --: |
-| `todo` | 3 | 1.2 % |
-| `stub` | 56 | 21.5 % |
-| `partial` | 36 | 13.8 % |
-| `done` | 134 | 51.5 % |
-| `deferred` | 31 | 11.9 % |
+| `todo` | 2 | 0.8 % |
+| `stub` | 53 | 20.4 % |
+| `partial` | 40 | 15.4 % |
+| `done` | 138 | 53.1 % |
+| `deferred` | 27 | 10.4 % |
 | **Total** | **260** | |
 
 ## By domain
 
 | Domain | Operations | `done` | `partial` | `stub` | `todo` | `deferred` |
 | --- | --: | --: | --: | --: | --: | --: |
-| [Library](#library) | 85 | 28 | 18 | 19 | 2 | 18 |
+| [Library](#library) | 85 | 31 | 21 | 18 | 1 | 14 |
 | [Hubs](#hubs) | 15 | 5 | 3 | 7 | 0 | 0 |
 | [Content](#content) | 13 | 5 | 3 | 5 | 0 | 0 |
 | [Devices](#devices) | 13 | 13 | 0 | 0 | 0 | 0 |
@@ -52,8 +52,8 @@ Implementation tracker for the 260 operations in `docs/plex/openapi.json` (Plex 
 | [Preferences](#preferences) | 3 | 2 | 0 | 1 | 0 | 0 |
 | [Timeline](#timeline) | 3 | 2 | 1 | 0 | 0 | 0 |
 | [Updater](#updater) | 3 | 2 | 0 | 1 | 0 | 0 |
-| [Activities](#activities) | 2 | 1 | 0 | 1 | 0 | 0 |
-| [Events](#events) | 2 | 0 | 0 | 2 | 0 | 0 |
+| [Activities](#activities) | 2 | 2 | 0 | 0 | 0 | 0 |
+| [Events](#events) | 2 | 0 | 1 | 1 | 0 | 0 |
 | [Search](#search) | 2 | 1 | 1 | 0 | 0 | 0 |
 | [UltraBlur](#ultrablur) | 2 | 1 | 1 | 0 | 0 | 0 |
 | [Collections](#collections) | 1 | 1 | 0 | 0 | 0 | 0 |
@@ -65,6 +65,7 @@ Served, but absent from `docs/plex/openapi.json` and therefore from the counts a
 
 | Status | Method | Path | Scope | Description | Notes |
 | --- | --- | --- | --- | --- | --- |
+| `partial` | `GET` | `/:/websockets/notifications` | user | Connect to WebSocket, at the address Plex Web uses | The spec's `/:/websocket/notifications` with an `s`, which is where Plex Web connects. `activity` notifications only (`activities.rs`). |
 | `partial` | `GET` | `/video/:/transcode/universal/ping` | user | Keep a transcode session alive | `200` for a session it knows, `404` otherwise, as the reference. No test yet. |
 | `partial` | `GET` | `/video/:/transcode/universal/stop` | user | Stop a transcode session | Stops the process and closes the playback session; `404` for one it does not know, as the reference. No test yet. |
 | `done` | `GET` | `/library/collections/{collectionId}` | user | A collection | As `/library/metadata/{collectionId}` shows it: in the lookup form, with its library and its locks. See plex/spec-gaps.md. |
@@ -99,15 +100,15 @@ Served, but absent from `docs/plex/openapi.json` and therefore from the counts a
 | `partial` | `PUT` | `/library/metadata/{ids}` | admin | Edit a metadata item | Films, series and episodes, any library, each through `updateMovie`/`updateShow`/`updateEpisode`: the fields of `PUT /library/sections/{sectionId}/all`, as `{field}.value` or bare as the spec writes them, and `{field}.locked`; `type` ignored. Measured on the reference: `.value` wins over the bare form, a lock other than `0`/`1` is ignored, no parameter is `400`, no item named `404`. Library admins only; seasons, tags, artwork and music `501`. See plex/spec-gaps.md. |
 | `deferred` | `PUT` | `/library/metadata/{ids}/addetect` | admin | Ad-detect an item | scanner/analysis, separate binary |
 | `partial` | `GET` | `/library/metadata/{ids}/allLeaves` | user | Get the leaves of an item | A series' episodes with its studio on each, what `/children`'s `All episodes` entry opens; a season, a film or an episode is an empty container naming it, as on the reference (seven seasons of six series measured). Containers identical to the reference on five nodes; the items' gaps are those of `/grandchildren` (artwork, slug, `audienceRatingImage`, `chapterSource`). One id, not a list. |
-| `deferred` | `PUT` | `/library/metadata/{ids}/analyze` | admin | Analyze an item | scanner/analysis, separate binary |
+| `done` | `PUT` | `/library/metadata/{ids}/analyze` | admin | Analyze an item | `runMediaTasks` with `MEDIA_ANALYSIS` on each item: its files' headers read again, ahead of the queue, then what they call for as after a scan; `200` at once, `404` for an item the caller does not administer. `thumbOffset` and `artOffset` change nothing: no poster is generated. See plex/spec-gaps.md. |
 | `deferred` | `PUT` | `/library/metadata/{ids}/analyzeLoudness` | admin | Detect loudness of audio streams | scanner/analysis, separate binary |
 | `deferred` | `PUT` | `/library/metadata/{ids}/chapterThumbs` | admin | Generate thumbs of chapters for an item | scanner/analysis, separate binary |
-| `deferred` | `PUT` | `/library/metadata/{ids}/credits` | admin | Credit detect a metadata item | scanner/analysis, separate binary |
+| `partial` | `PUT` | `/library/metadata/{ids}/credits` | admin | Credit detect a metadata item | A film, an episode, a season or a series looked at again through `detectMarkers`, in the background, `200` at once; `force=1` replaces what detection or the import found, never a marker set by hand. A library whose detection is off answers `403`, as the reference's test libraries did. Credits are found from how the end of a file looks and from the sound a season's endings share, not by the reference's text detector, so they differ from its own. `manual` changes nothing. See plex/spec-gaps.md. |
 | `done` | `GET` | `/library/metadata/{ids}/extras` | user | Get an item's extras | The item's own extras, by position then id, for a film, a series, a season or an episode, through `Movie.extras` and its kin; `extraType` and `sort` change nothing, both container parameters window it; a list or an unknown id `404`, an extra's own `400`. Local extras as captured on the test libraries; the provider's trailers, which the reference lists only to a subscriber, as it looks each up. Artwork left out, as on items. See plex/spec-gaps.md. |
 | `done` | `POST` | `/library/metadata/{ids}/extras` | user | Add to an item's extras | Refused `403` after the reference's own checks (`404` for an unknown item, `400` without `url` or `title` and for an extra): its `url` is a path or an address to fetch, and no endpoint takes one. The reference answers `404` for every address measured. See plex/spec-gaps.md. |
 | `stub` | `GET` | `/library/metadata/{ids}/file` | user | Get a file from a metadata or media bundle |  |
-| `stub` | `PUT` | `/library/metadata/{ids}/index` | admin | Start BIF generation of an item |  |
-| `deferred` | `PUT` | `/library/metadata/{ids}/intro` | admin | Intro detect an item | scanner/analysis, separate binary |
+| `done` | `PUT` | `/library/metadata/{ids}/index` | admin | Start BIF generation of an item | `runMediaTasks` with `PREVIEW_THUMBNAILS`: made ahead of the queue whatever `analysis.preview_thumbnails` says; `force=1` remakes nothing, as measured on the reference. `200` at once, `404` for an item the caller does not administer. Serving the BIF is still to come. |
+| `partial` | `PUT` | `/library/metadata/{ids}/intro` | admin | Intro detect an item | A season or a series compared again through `detectMarkers`, in the background, `200` at once; an episode answers `404`, as measured; `force=1` replaces what detection or the import found. The reference's comparison is in its binary: ours finds 99 % of its intros on its own stored fingerprints, a second apart at the median. `threshold` changes nothing. See plex/spec-gaps.md. |
 | `partial` | `POST` | `/library/metadata/{ids}/marker` | user | Create a marker | The caller's bookmark, through `addMarker`, with the rules measured on the reference's test libraries: `type=bookmark` by name, a required `startTimeOffset`, an optional end after it, `attributes[title]` and `[color]` kept; an identical span answers the bookmark already there. Gaps: any other `type` is a `400` (the work's intro and credits are written on the official API by the library's editors; the reference was not measured there), and a series or a season is a `400` where the reference keeps a bookmark. See plex/spec-gaps.md. |
 | `done` | `DELETE` | `/library/metadata/{ids}/marker/{marker}` | user | Delete a marker | The caller's bookmark, through `deleteMarker`: an empty `200`, `400` for another item's marker or one that is not a bookmark, `404` for one that does not exist, as measured. |
 | `done` | `PUT` | `/library/metadata/{ids}/marker/{marker}` | user | Edit a marker | The caller's bookmark, through `updateMarker`: `type` ignored, the end and the title kept when not given, `400` for another item's marker or a span ending before it starts, `404` for one that does not exist, as measured. |
@@ -147,7 +148,7 @@ Served, but absent from `docs/plex/openapi.json` and therefore from the counts a
 | `stub` | `GET` | `/library/sections/{sectionId}` | user | Get a library section by id |  |
 | `stub` | `PUT` | `/library/sections/{sectionId}` | admin | Edit a library section |  |
 | `partial` | `PUT` | `/library/sections/{sectionId}/all` | user | Set the fields of the filtered items | Films, series and episodes by `id`: `{field}.value` for titles, summary, tagline, studio, content rating, year, date and ratings, `{field}.locked` for the 20 fields we model, through `updateMovie`/`updateShow`/`updateEpisode`; library admins only. No `id`, tags, artwork, seasons and music answer `501`. Locks published as `Field` on lookups. See plex/spec-gaps.md. |
-| `deferred` | `PUT` | `/library/sections/{sectionId}/analyze` | admin | Analyze a section | scanner/analysis, separate binary |
+| `done` | `PUT` | `/library/sections/{sectionId}/analyze` | admin | Analyze a section | `runMediaTasks` with `MEDIA_ANALYSIS` on the library: every file's headers read again, then what they call for where the library's settings turn it on. `501` for music and photos, as their scan. |
 | `done` | `GET` | `/library/sections/{sectionId}/audioCodec` | user | Get audio codecs in a section | The distinct values every track of every version of the library holds, in byte order, key percent-encoded once and no `fastKey`, as measured; a series library lists its episodes' whatever `type` says. Identical to the reference on ten libraries. Each value filters `/all` (`audioCodec=`, a comma `OR`, `!=` for none, repeated `AND`): 780 of 782 totals identical over every value of four libraries, the two others 3 episodes' sidecar subtitles the snapshot predates. Through `Library.trackValues`. Always windowed, as every choice list here. See plex/spec-gaps.md. |
 | `done` | `GET` | `/library/sections/{sectionId}/audioLayout` | user | Get audio layouts in a section | The distinct values every track of every version of the library holds, in byte order, key percent-encoded once and no `fastKey`, as measured; a series library lists its episodes' whatever `type` says. Identical to the reference on ten libraries. Each value filters `/all` (`audioLayout=`, a comma `OR`, `!=` for none, repeated `AND`): 780 of 782 totals identical over every value of four libraries, the two others 3 episodes' sidecar subtitles the snapshot predates. Through `Library.trackValues`. Always windowed, as every choice list here. See plex/spec-gaps.md. |
 | `partial` | `GET` | `/library/sections/{sectionId}/autocomplete` | user | Get autocompletions for search | `title` and the six tag fields, as measured: one phrase beginning a word (after a space only), case aside and accents minded, `title.queryRange` in bytes; tags capped at 100. `titleSort`, `originalTitle`, `studio`, `contentRating`, `summary`, `tagline`, `year`, `collection`, `label`, `mood`, `style` answer `501`. Official API: `ItemFilterInput.titleCompletion`, `Library.tags(completing:)`. |
@@ -160,8 +161,8 @@ Served, but absent from `docs/plex/openapi.json` and therefore from the counts a
 | `partial` | `GET` | `/library/sections/{sectionId}/firstCharacters` | user | Get list of first characters | Bucket sets and counts identical to the reference on four libraries. Folded first character, `#` for everything unlettered, percent-encoded keys. Singular form, absent from the spec — see plex/spec-gaps.md. |
 | `deferred` | `DELETE` | `/library/sections/{sectionId}/indexes` | admin | Delete section indexes | scanner/analysis, separate binary |
 | `deferred` | `DELETE` | `/library/sections/{sectionId}/intros` | admin | Delete section intro markers | scanner/analysis, separate binary |
-| `partial` | `GET` | `/library/sections/{sectionId}/prefs` | user | Get section prefs | The two settings Plex Web looks up by name, at their defaults; identical to the reference on those. The other 15 or 16 are about scanning and matching. |
-| `todo` | `PUT` | `/library/sections/{sectionId}/prefs` | admin | Set section prefs |  |
+| `partial` | `GET` | `/library/sections/{sectionId}/prefs` | user | Get section prefs | The two settings Plex Web looks up by name, at their defaults; identical to the reference on those. Then `enableCreditsMarkerGeneration`, and `enableIntroMarkerGeneration` for a series library, from `Library.settings`, labelled as in the reference's binary. The other 15 or 16 are about scanning and matching. |
+| `partial` | `PUT` | `/library/sections/{sectionId}/prefs` | admin | Set section prefs | `enableIntroMarkerGeneration` and `enableCreditsMarkerGeneration`, through `updateLibrarySettings`, for the owners; `hidden` and `includeAdultContent` at their defaults accepted; any other setting `501`, nothing changed. |
 | `done` | `DELETE` | `/library/sections/{sectionId}/refresh` | admin | Cancel section refresh | `cancelLibraryScan`: the running scan stops after its current file; `200` whether one was running or not. |
 | `done` | `POST` | `/library/sections/{sectionId}/refresh` | admin | Refresh section | `scanLibrary`: answers `200` at once and scans in the background (the reference's `GET` too), a running scan coalesces the request, `force=1` changes nothing (a metadata refresh there, without an agent here), `path=` is `403`: no endpoint takes a path. |
 | `done` | `GET` | `/library/sections/{sectionId}/sorts` | user | Get a section sorts | One type's `Sort` list from the `Meta` block, unmarked: 9 of 9 on a film library, 7 of 8, 1 of 2 and 6 of 7 on a series' types, the reference's entries attribute for attribute. |
@@ -453,15 +454,15 @@ Served, but absent from `docs/plex/openapi.json` and therefore from the counts a
 
 | Status | Method | Path | Scope | Description | Notes |
 | --- | --- | --- | --- | --- | --- |
-| `done` | `GET` | `/activities` | user | Get all activities | Always the empty container, as the reference sends it when idle: this server runs no scan, refresh or analysis. Identical in both formats. |
-| `stub` | `DELETE` | `/activities/{activityId}` | admin | Cancel a running activity |  |
+| `done` | `GET` | `/activities` | user | Get all activities | The official API's `activities`: files whose headers are read, packets measured, subtitles extracted or seeking thumbnails made, for the libraries the caller administers, under the types Plex Web lists (`docs/plex/spec-gaps.md`). Empty, `size="0"` alone, when idle, as on the reference. |
+| `done` | `DELETE` | `/activities/{activityId}` | admin | Cancel a running activity | `404` for an activity the caller does not see, `400` for the others: none can be cancelled, its work would be queued again at once. |
 
 ## Events
 
 | Status | Method | Path | Scope | Description | Notes |
 | --- | --- | --- | --- | --- | --- |
 | `stub` | `GET` | `/:/eventsource/notifications` | user | Connect to Eventsource |  |
-| `stub` | `GET` | `/:/websocket/notifications` | user | Connect to WebSocket |  |
+| `partial` | `GET` | `/:/websocket/notifications` | user | Connect to WebSocket | `activity` notifications only, `started` and `ended`, polled each second from the official API's `activities`; a plain `GET` is `404`, as on the reference. Also at `/:/websockets/notifications`. |
 
 ## Search
 
