@@ -7423,6 +7423,11 @@ type MediaFile implements Node {
 	"""
 	openSubtitlesHash: String
 	"""
+	The thumbnails a player shows while seeking, once the analysis made them (the
+	`PREVIEW_THUMBNAILS` activity). Null until then, and for a file without video.
+	"""
+	previewThumbnails: PreviewThumbnails
+	"""
 	Whether the file embeds a cover image.
 	"""
 	hasThumbnail: Boolean!
@@ -9954,6 +9959,23 @@ type PlaylistUserError {
 	What went wrong, for a program to branch on.
 	"""
 	code: PlaylistErrorCode!
+}
+
+type PreviewThumbnails {
+	"""
+	Where they are served: `{url}/{milliseconds}` answers the JPEG shown nearest that time
+	in the file, at most 320×240. Every copy of a file shares them, and an address never
+	changes what it answers, so a client may cache one for good.
+	"""
+	url: String!
+	"""
+	How far apart they are, in milliseconds.
+	"""
+	intervalMs: Int!
+	"""
+	How many there are: the first at 0, the last at `(count - 1) × intervalMs`.
+	"""
+	count: Int!
 }
 
 type Query {

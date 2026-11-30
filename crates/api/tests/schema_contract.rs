@@ -1692,6 +1692,46 @@ async fn work_is_queued_on_an_items_files_by_its_librarys_admins() {
 }
 
 #[tokio::test]
+async fn a_file_names_its_seeking_thumbnails_once_they_are_made() {
+    const HASH: &str = "c5b0fb2bb2e3e561c5b2b74baa00c9fc662c5967";
+    let scans = Arc::new(klapz_core::testing::RecordedScans::default());
+    let (version, mut file, tracks) = soul_media();
+    file.content_hash = Some(HASH.to_owned());
+    let schema =
+        serving_with(
+            Arc::default(),
+            InMemoryMetadata::new(vec![item(577_986, 4, ItemKind::Movie, "Soul", None)])
+                .with_media(vec![version], vec![file], tracks),
+            Arc::clone(&scans),
+        );
+    let query = format!(
+        r#"{{ node(id: "{}") {{ ... on MediaFile {{ previewThumbnails {{ url intervalMs count }} }} }} }}"#,
+        GlobalId::encode("MediaFile", 910)
+    );
+    let thumbnails = || {
+        let (schema, request) = (&schema, as_owner(query.clone()));
+        async move {
+            let response = schema.execute(request).await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            serde_json::to_value(response.data).unwrap()["node"]["previewThumbnails"].clone()
+        }
+    };
+    assert_eq!(thumbnails().await, Value::Null, "not made yet");
+
+    scans.previews.lock().unwrap().insert(
+        HASH.to_owned(),
+        klapz_core::scan::PreviewThumbnails {
+            picture_count: 73,
+            interval_ms: 2_000,
+        },
+    );
+    assert_eq!(
+        thumbnails().await,
+        serde_json::json!({ "url": format!("/previews/{HASH}"), "intervalMs": 2_000, "count": 73 })
+    );
+}
+
+#[tokio::test]
 async fn a_file_not_read_yet_is_read_before_its_stream_starts() {
     let engine = Arc::new(klapz_core::testing::StubStreams::default());
     let scans = Arc::new(klapz_core::testing::RecordedScans::default());

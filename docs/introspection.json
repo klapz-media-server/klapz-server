@@ -17905,6 +17905,18 @@
               "deprecationReason": null
             },
             {
+              "name": "previewThumbnails",
+              "description": "The thumbnails a player shows while seeking, once the analysis made them (the\n`PREVIEW_THUMBNAILS` activity). Null until then, and for a file without video.",
+              "args": [],
+              "type": {
+                "kind": "OBJECT",
+                "name": "PreviewThumbnails",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
               "name": "hasThumbnail",
               "description": "Whether the file embeds a cover image.",
               "args": [],
@@ -25601,6 +25613,65 @@
                 "ofType": {
                   "kind": "ENUM",
                   "name": "PlaylistErrorCode",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "inputFields": null,
+          "interfaces": [],
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
+          "kind": "OBJECT",
+          "name": "PreviewThumbnails",
+          "description": null,
+          "fields": [
+            {
+              "name": "url",
+              "description": "Where they are served: `{url}/{milliseconds}` answers the JPEG shown nearest that time\nin the file, at most 320×240. Every copy of a file shares them, and an address never\nchanges what it answers, so a client may cache one for good.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "intervalMs",
+              "description": "How far apart they are, in milliseconds.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "Int",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "count",
+              "description": "How many there are: the first at 0, the last at `(count - 1) × intervalMs`.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "Int",
                   "ofType": null
                 }
               },

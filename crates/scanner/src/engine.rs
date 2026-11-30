@@ -20,7 +20,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdout, Command};
 
 pub use artwork::{artwork, chapter_thumbs};
-pub use bif::preview_index;
+pub use bif::{preview_index, PreviewIndex};
 pub use fingerprint::fingerprint;
 pub use frames::frame_signals;
 pub use identity::identify;

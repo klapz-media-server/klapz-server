@@ -1363,6 +1363,13 @@ impl klapz_core::scan::MediaAnalyzer for BullReader {
 
 #[async_trait::async_trait]
 impl klapz_core::scan::MediaExtractor for BullReader {
+    async fn preview_thumbnails(
+        &self,
+        _hash: &klapz_core::scan::ContentHash,
+    ) -> Option<klapz_core::scan::PreviewThumbnails> {
+        None
+    }
+
     async fn extract_subtitles(
         &self,
         _file: &klapz_core::files::FileLocation,

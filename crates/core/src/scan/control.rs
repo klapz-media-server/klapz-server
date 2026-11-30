@@ -11,8 +11,8 @@ use crate::detection::{BackgroundDetection, DetectionError, DetectionKind};
 use crate::files::LibraryFiles;
 use crate::ids::{PartId, RatingKey, SectionId};
 use crate::scan::{
-    scan_section, Activity, AnalysisProgress, BackgroundAnalysis, MediaTask, ScanError,
-    ScanRequest, Scanner, TaskScope,
+    scan_section, Activity, AnalysisProgress, BackgroundAnalysis, ContentHash, MediaTask,
+    PreviewThumbnails, ScanError, ScanRequest, Scanner, TaskScope,
 };
 use crate::source_metadata::{Matching, SourceMetadataError};
 
@@ -76,6 +76,9 @@ pub trait ScanControl: Send + Sync + std::fmt::Debug {
     ///
     /// Storage's failure.
     async fn request_tasks(&self, scope: TaskScope, tasks: &[MediaTask]) -> Result<u64, ScanError>;
+
+    /// The seeking thumbnails kept for a content, when they were made.
+    async fn preview_thumbnails(&self, hash: &ContentHash) -> Option<PreviewThumbnails>;
 
     /// What is being done to files now — their headers read, their packets measured, their
     /// subtitles extracted, their thumbnails made — oldest first.
@@ -261,6 +264,10 @@ impl ScanControl for BackgroundScans {
         self.analysis.request(scope, tasks).await
     }
 
+    async fn preview_thumbnails(&self, hash: &ContentHash) -> Option<PreviewThumbnails> {
+        self.analysis.preview_thumbnails(hash).await
+    }
+
     fn activities(&self) -> Vec<Activity> {
         self.analysis.activities()
     }
@@ -438,6 +445,10 @@ mod tests {
             Err(AnalyzeError::Unavailable(
                 "not run in these tests".to_owned(),
             ))
+        }
+
+        async fn preview_thumbnails(&self, _hash: &ContentHash) -> Option<PreviewThumbnails> {
+            None
         }
 
         async fn generate_preview_thumbnails(

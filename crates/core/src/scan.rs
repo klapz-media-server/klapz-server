@@ -143,6 +143,16 @@ pub trait MediaExtractor: Send + Sync + std::fmt::Debug {
         file: &FileLocation,
         hash: &ContentHash,
     ) -> Result<Extraction, AnalyzeError>;
+
+    /// The seeking thumbnails kept for this content, when they were made.
+    async fn preview_thumbnails(&self, hash: &ContentHash) -> Option<PreviewThumbnails>;
+}
+
+/// A content's seeking thumbnails, as kept: a picture every `interval_ms` from the start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreviewThumbnails {
+    pub picture_count: u32,
+    pub interval_ms: u32,
 }
 
 /// What an extraction came to.

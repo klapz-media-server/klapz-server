@@ -25,9 +25,9 @@ use crate::ids::{PartId, SectionId};
 use crate::library::LibraryRepository;
 use crate::now_epoch;
 use crate::scan::{
-    Activity, ActivityId, AnalysisProgress, AnalyzeError, Extraction, MediaAnalyzer,
-    MediaExtractor, MediaTask, QueueFilter, QueuedFile, ScanError, ScanRepository, Stored,
-    TaskScope, TaskSwitch,
+    Activity, ActivityId, AnalysisProgress, AnalyzeError, ContentHash, Extraction, MediaAnalyzer,
+    MediaExtractor, MediaTask, PreviewThumbnails, QueueFilter, QueuedFile, ScanError,
+    ScanRepository, Stored, TaskScope, TaskSwitch,
 };
 use crate::settings::{self, SettingsRepository};
 
@@ -310,6 +310,11 @@ impl BackgroundAnalysis {
 
     pub(crate) fn reads(&self, section: SectionId) -> bool {
         self.shared.lock().reads(section)
+    }
+
+    /// The seeking thumbnails kept for a content, when they were made.
+    pub(crate) async fn preview_thumbnails(&self, hash: &ContentHash) -> Option<PreviewThumbnails> {
+        self.shared.tools.extractor.preview_thumbnails(hash).await
     }
 
     /// What is being done to files now, oldest first.
@@ -1024,6 +1029,10 @@ mod tests {
             assert_eq!(hash.as_str(), HASH);
             self.read(file, "subtitles").await?;
             Ok(Extraction::Written)
+        }
+
+        async fn preview_thumbnails(&self, _hash: &ContentHash) -> Option<PreviewThumbnails> {
+            None
         }
 
         async fn generate_preview_thumbnails(
