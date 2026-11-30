@@ -1566,6 +1566,131 @@ fn unread_soul(
     )
 }
 
+/// A user reading Soul's library, or administering it.
+fn films_user(role: klapz_core::access::LibraryRole, query: &str) -> async_graphql::Request {
+    use klapz_core::access::LibraryAccess;
+    use klapz_core::{Principal, UserId};
+    async_graphql::Request::new(query).data(Principal {
+        name: "user".to_owned(),
+        role: klapz_core::ServerRole::User,
+        libraries: LibraryAccess::Only(std::iter::once((SectionId::new(4), role)).collect()),
+        user: UserId::new(5),
+        server_identifier: None,
+    })
+}
+
+#[tokio::test]
+async fn work_on_a_file_is_listed_to_its_librarys_admins_while_it_runs() {
+    use klapz_core::access::LibraryRole;
+    use klapz_core::scan::{Activity, ActivityId, MediaTask};
+    let scans = Arc::new(klapz_core::testing::RecordedScans::default());
+    *scans.activities.lock().unwrap() = [
+        (3, MediaTask::Headers),
+        (7, MediaTask::Subtitles),
+        (8, MediaTask::PreviewThumbnails),
+    ]
+    .map(|(id, task)| Activity {
+        id: ActivityId::new(id),
+        task,
+        section: SectionId::new(4),
+        part: klapz_core::PartId::new(910),
+        started_at: 1_800_000_000,
+    })
+    .to_vec();
+    let schema = unread_soul(Arc::default(), scans);
+    let query = r"{ activities(first: 2) {
+        edges { node { kind startedAt library { title } file { filename } item { title } } }
+        pageInfo { hasNextPage endCursor }
+    } }";
+
+    let response = schema.execute(films_user(LibraryRole::Admin, query)).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = serde_json::to_value(response.data).unwrap();
+    let node = |kind: &str| {
+        serde_json::json!({ "node": {
+            "kind": kind,
+            "startedAt": "2027-01-15T08:00:00Z",
+            "library": { "title": "Films" },
+            "file": { "filename": "Soul.mkv" },
+            "item": { "title": "Soul" },
+        } })
+    };
+    assert_eq!(
+        data["activities"]["edges"],
+        serde_json::json!([node("MEDIA_ANALYSIS"), node("SUBTITLE_EXTRACTION")])
+    );
+    assert_eq!(data["activities"]["pageInfo"]["hasNextPage"], true);
+
+    let cursor = data["activities"]["pageInfo"]["endCursor"]
+        .as_str()
+        .unwrap();
+    let rest = schema
+        .execute(films_user(
+            LibraryRole::Admin,
+            &format!(r#"{{ activities(after: "{cursor}") {{ edges {{ node {{ id kind }} }} }} }}"#),
+        ))
+        .await;
+    let rest = serde_json::to_value(rest.data).unwrap();
+    let last = &rest["activities"]["edges"][0]["node"];
+    assert_eq!(last["kind"], "PREVIEW_THUMBNAILS");
+    assert_eq!(last["id"], GlobalId::encode("Activity", 8));
+
+    let refetch = format!(
+        r#"{{ node(id: "{}") {{ ... on Activity {{ kind }} }} }}"#,
+        GlobalId::encode("Activity", 8)
+    );
+    let refetched = schema
+        .execute(films_user(LibraryRole::Admin, &refetch))
+        .await;
+    assert_eq!(
+        serde_json::to_value(refetched.data).unwrap()["node"]["kind"],
+        "PREVIEW_THUMBNAILS"
+    );
+
+    // A reader of the library is not told what the server does with its files.
+    for query in [query, refetch.as_str()] {
+        let response = schema.execute(films_user(LibraryRole::Viewer, query)).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = serde_json::to_value(response.data).unwrap();
+        assert!(
+            data.get("node").is_some_and(Value::is_null)
+                || data["activities"]["edges"] == serde_json::json!([]),
+            "{data}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn work_is_queued_on_an_items_files_by_its_librarys_admins() {
+    use klapz_core::access::LibraryRole;
+    use klapz_core::scan::{MediaTask, TaskScope};
+    let scans = Arc::new(klapz_core::testing::RecordedScans::default());
+    let schema = unread_soul(Arc::default(), Arc::clone(&scans));
+    let run = format!(
+        r#"mutation {{ runMediaTasks(input: {{ targetId: "{}", kinds: [DEEP_ANALYSIS] }}) {{
+            queuedFileCount userErrors {{ code }}
+        }} }}"#,
+        GlobalId::encode("Item", 577_986)
+    );
+    let refused = schema.execute(films_user(LibraryRole::Viewer, &run)).await;
+    assert_eq!(
+        serde_json::to_value(refused.data).unwrap()["runMediaTasks"]["userErrors"][0]["code"],
+        "TARGET_NOT_FOUND"
+    );
+    let queued = schema.execute(films_user(LibraryRole::Admin, &run)).await;
+    assert!(queued.errors.is_empty(), "{:?}", queued.errors);
+    assert_eq!(
+        *scans.requested.lock().unwrap(),
+        [(
+            TaskScope {
+                section: SectionId::new(4),
+                item: Some(RatingKey::new(577_986)),
+            },
+            vec![MediaTask::Packets],
+        )]
+    );
+}
+
 #[tokio::test]
 async fn a_file_not_read_yet_is_read_before_its_stream_starts() {
     let engine = Arc::new(klapz_core::testing::StubStreams::default());

@@ -2090,6 +2090,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
  "tower",
  "tower-http",
  "tracing",

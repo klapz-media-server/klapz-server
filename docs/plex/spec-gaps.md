@@ -1020,6 +1020,63 @@ and until its packets are measured, its rates and durations are the declared one
 deep analysis then overwrites in place: the tracks keep their ids and what viewers chose of
 them.
 
+### Activities, and the notification socket
+
+What the analysis does to a file is an activity while it runs (`activities` on the official
+API): its headers read, its packets measured, its subtitles extracted, its seeking thumbnails
+made. `GET /activities` lists those of the libraries the caller administers; a reader of a
+library sees none. Not captured: the reference was idle whenever it was measured, so the
+element is the spec's (`uuid`, `type`, `cancellable`, `userID`, `title`, `subtitle`,
+`progress`) and the rest comes from the binary and Plex Web.
+
+- **Plex Web shows an activity only for a `type` on its own list** (`media.generate.bif`,
+  `library.update.item.metadata`, `subtitle.download` and seventeen others) and draws `title:
+  subtitle`. Headers and packets are published as `library.update.item.metadata`, the
+  reference's activity for a new item whose media it analyzes, titled `Analyzing Media` and
+  `Deep Analysis` as its binary names them; thumbnails as `media.generate.bif`, *Generating
+  video preview thumbnails*. The reference has no activity for extracting subtitles, so ours is
+  `subtitle.download`, *Extracting Subtitles*: the only subtitle type Plex Web shows. `subtitle`
+  names the film, or the episode as the spec's example does, `Firefly S01 E05`.
+- **`uuid` is the activity's number** on the official API, not a UUID; clients only compare it.
+  `userID` is 1, the owner of the server the caller sees. `progress` is `-1`, which the spec
+  reads as indeterminate: none of this work reports how far it is.
+- **Nothing is cancellable.** Stopping a task would leave it queued, to start again at once, so
+  `DELETE /activities/{uuid}` answers `400` for one the caller sees and `404` otherwise, as the
+  spec says of an activity that cannot be cancelled and of an unknown one.
+- **Plex Web fetches `/activities` once its notification socket opens**, then follows
+  `activity` notifications (`started`, `updated`, `ended`). It connects to
+  `/:/websockets/notifications`, with an `s` the spec's `/:/websocket/notifications` lacks; both
+  are served. The socket sends `{"NotificationContainer": {"type": "activity", "size": 1,
+  "ActivityNotification": [{"event", "uuid", "Activity"}]}}` and nothing else: no timeline,
+  playing or status notification. It looks for changes every second, so work shorter than that —
+  most files' headers — is never announced, and it closes after five minutes, since it holds the
+  caller it opened with; Plex Web opens another. Opening it sets Plex Web's
+  `hasEventConnection`, which otherwise only stops it polling a subtitle download (none here)
+  and reconnecting when the primary server changes.
+
+### Asking for an analysis, or for thumbnails
+
+`PUT /library/metadata/{ids}/analyze`, `PUT /library/sections/{id}/analyze` and
+`PUT /library/metadata/{ids}/index` bind onto the official API's `runMediaTasks`, which also
+asks for a file's deep analysis and its subtitles extracted, which Plex has no route for. Each
+answers `200` with an empty body at once, as the reference's do, and the work shows in
+`/activities` when its turn comes.
+
+- **What is asked for goes first, and runs whatever the settings say.** It is taken before the
+  work of its kind a scan queued, and done even where `analysis.deep`, `analysis.subtitles` or
+  `analysis.preview_thumbnails` is off for the library; a library waiting for its next scan,
+  after a cancel or a file it could not open, is read again. On the reference, `analyze` runs
+  the scanner at once on the item and calls `index`, `chapterThumbs` and `intro` after it.
+- **An analysis reads the headers again**, which then queue what they call for as after a scan:
+  packets, subtitles, thumbnails, each where the library's settings turn it on. The reference
+  rewrote nothing for a file that had not changed (`docs/plex/scanner/analysis.md`, §1).
+- **`index` makes what is missing and nothing else.** `force=1` remakes nothing, as measured:
+  the reference skips a part whose `index-sd.bif` exists, forced or not. What is extracted is
+  kept by content, so a file whose copy has its thumbnails has them too.
+- An item the caller does not administer, or that does not exist, answers `404`; a music or
+  photo library's `analyze` answers `501`, as its scan does. `thumbOffset` and `artOffset`,
+  which place the posters the reference generates, change nothing: none is generated here.
+
 ### Playing a file
 
 **Direct Play.** With `hasMDE=1&directPlay=1` the reference answers `decision="directplay"` for

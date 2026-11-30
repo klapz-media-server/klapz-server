@@ -21,7 +21,7 @@ use klapz_core::ids::{MediaId, PartId, RatingKey, SectionId};
 use klapz_core::metadata;
 use klapz_core::scan::{
     AnalysisProgress, ContentHash, KnownPart, MediaTask, NewItem, NewMedia, NewPart, NewSidecar,
-    QueueFilter, QueuedFile, ScanError, ScanRepository, ShowKey, Stored, TaskSwitch,
+    QueueFilter, QueuedFile, ScanError, ScanRepository, ShowKey, Stored, TaskScope, TaskSwitch,
 };
 use klapz_scanner::report::{Analysis, DeepAnalysis, TrackKind};
 use sea_orm::sea_query::{Expr, OnConflict};
@@ -31,6 +31,7 @@ use sea_orm::{
     QuerySelect, RelationTrait, TransactionTrait,
 };
 
+use crate::detection_repository::playable_under;
 use crate::entity::media_task::{HEADERS, PACKETS, PREVIEW_THUMBNAILS, SUBTITLES};
 use crate::entity::{
     collection, collection_entry, extra, extra_media, extra_track, item_chapter,
@@ -259,6 +260,72 @@ impl ScanRepository for SqlScanRepository {
         transaction.commit().await.map_err(storage)
     }
 
+    async fn request_tasks(
+        &self,
+        scope: TaskScope,
+        tasks: &[MediaTask],
+        now: i64,
+    ) -> Result<u64, ScanError> {
+        let in_library = media_part::Entity::find()
+            .select_only()
+            .column(media_part::Column::Id)
+            .join(JoinType::InnerJoin, media_part::Relation::Media.def())
+            .join(JoinType::InnerJoin, media::Relation::MetadataItem.def())
+            .filter(metadata_item::Column::LibrarySectionId.eq(scope.section.get()));
+        let parts: Vec<i64> = match scope.item {
+            None => in_library
+                .into_tuple()
+                .all(&self.connection)
+                .await
+                .map_err(storage)?,
+            Some(item) => {
+                let items = playable_under(&self.connection, item)
+                    .await
+                    .map_err(storage)?;
+                let mut parts = Vec::new();
+                for chunk in items.chunks(BATCH) {
+                    let found: Vec<i64> = in_library
+                        .clone()
+                        .filter(metadata_item::Column::Id.is_in(chunk.iter().copied()))
+                        .into_tuple()
+                        .all(&self.connection)
+                        .await
+                        .map_err(storage)?;
+                    parts.extend(found);
+                }
+                parts
+            }
+        };
+        let _writing = self.writes.lock().await;
+        let transaction = self.connection.begin().await.map_err(storage)?;
+        for chunk in parts.chunks(BATCH / MediaTask::ALL.len()) {
+            let rows = chunk.iter().flat_map(|part| {
+                tasks.iter().map(|task| media_task::ActiveModel {
+                    media_part_id: ActiveValue::Set(*part),
+                    task: ActiveValue::Set(task_number(*task)),
+                    library_section_id: ActiveValue::Set(scope.section.get()),
+                    queued_at: ActiveValue::Set(now),
+                    requested: ActiveValue::Set(true),
+                })
+            });
+            media_task::Entity::insert_many(rows)
+                .on_conflict(
+                    OnConflict::columns([
+                        media_task::Column::MediaPartId,
+                        media_task::Column::Task,
+                    ])
+                    .update_column(media_task::Column::Requested)
+                    .to_owned(),
+                )
+                .do_nothing()
+                .exec_without_returning(&transaction)
+                .await
+                .map_err(storage)?;
+        }
+        transaction.commit().await.map_err(storage)?;
+        Ok(parts.len() as u64)
+    }
+
     async fn queued_files(
         &self,
         limit: usize,
@@ -269,6 +336,7 @@ impl ScanRepository for SqlScanRepository {
         let rows_held = limit.saturating_mul(MediaTask::ALL.len());
         let mut query = queued_query()
             .order_by_asc(media_task::Column::Task)
+            .order_by_desc(media_task::Column::Requested)
             .order_by_asc(media_task::Column::QueuedAt)
             .order_by_asc(media_task::Column::MediaPartId)
             .limit(u64::try_from(rows_held).unwrap_or(u64::MAX));
@@ -383,6 +451,7 @@ impl ScanRepository for SqlScanRepository {
                 task: ActiveValue::Set(*task),
                 library_section_id: ActiveValue::Set(file.section.get()),
                 queued_at: ActiveValue::Set(now),
+                requested: ActiveValue::Set(false),
             });
             media_task::Entity::insert_many(rows)
                 .on_conflict(
@@ -1186,18 +1255,24 @@ fn following_tasks(analysis: &Analysis) -> Vec<i32> {
     tasks
 }
 
-/// The rows of a task the queue may take: those of libraries where it is on.
+/// The rows of a task the queue may take: those of libraries where it is on, and those
+/// someone asked for wherever it is off.
 fn taken_where_on(switch: &TaskSwitch) -> Condition {
     let other_task = media_task::Column::Task.ne(task_number(switch.task));
     let except = switch.switch.except.iter().map(|section| section.get());
     let section = media_task::Column::LibrarySectionId;
+    let requested = media_task::Column::Requested.eq(true);
     match (switch.switch.server, switch.switch.except.is_empty()) {
         (true, true) => Condition::all(),
         (true, false) => Condition::any()
             .add(other_task)
+            .add(requested)
             .add(section.is_not_in(except)),
-        (false, true) => Condition::all().add(other_task),
-        (false, false) => Condition::any().add(other_task).add(section.is_in(except)),
+        (false, true) => Condition::any().add(other_task).add(requested),
+        (false, false) => Condition::any()
+            .add(other_task)
+            .add(requested)
+            .add(section.is_in(except)),
     }
 }
 
@@ -1217,6 +1292,7 @@ async fn queue<C: ConnectionTrait>(
             task: ActiveValue::Set(HEADERS),
             library_section_id: ActiveValue::Set(*section),
             queued_at: ActiveValue::Set(now),
+            requested: ActiveValue::Set(false),
         });
         media_task::Entity::insert_many(rows)
             .exec_without_returning(connection)

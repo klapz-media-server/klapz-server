@@ -10,6 +10,7 @@
 
 pub mod access;
 pub mod account;
+pub mod activity;
 pub mod artwork;
 pub mod backdrop;
 pub mod chapter;

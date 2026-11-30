@@ -72,6 +72,14 @@ reads is `.plexignore` (`MAX_IGNORE_FILE`).
 - Subtitles and thumbnails go through `MediaExtractor` and live on disk by content hash, not in
   storage (`server::extracts`, `KLAPZ_EXTRACTS_DIR`), built in a working directory and moved in
   whole; found there, not made again for any copy; no content hash, no extraction.
+- Each task, the queue's or a player's read, is an `Activity` while it runs
+  (`ScanControl::activities`, `activities` on the official API, for a library's admins), gone
+  when its work ends, aborted included.
+- **On demand**: `runMediaTasks` (a library, a film, an episode, a season or a series; Plex's
+  `…/analyze` and `…/index`) queues tasks marked `requested` (`media_task.requested`, migration
+  `m0056`): taken before the rest of their kind, whatever their setting, the library's pause
+  lifted. Headers asked for queue their follow-ups as usual, under the settings. What is kept
+  for a content is not made again.
 - `analysis.deep`, `analysis.subtitles`, `analysis.preview_thumbnails` switch tasks on and off,
   server-wide and per library: a task switched off stays queued; a change wakes the queue
   (`ScanControl::settings_changed`).

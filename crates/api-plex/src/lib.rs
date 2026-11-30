@@ -31,6 +31,7 @@ pub mod hubs;
 pub mod items;
 pub mod language;
 mod matching;
+mod media_tasks;
 // Generated tables, kept one per line: formatted, they would be 30,000 lines.
 #[rustfmt::skip]
 mod language_names;
@@ -161,6 +162,7 @@ pub fn router(state: PlexState) -> Router {
         .merge(ultrablur::router())
         .merge(subtitles::router())
         .merge(scan::router())
+        .merge(media_tasks::router())
         // Plex has paths whose segments literally start with a colon — `/:/prefs`,
         // `/:/timeline`, `/photo/:/transcode`. Axum 0.8 rejects those by default as a guard
         // against its own older `:param` syntax.
@@ -171,7 +173,9 @@ pub fn router(state: PlexState) -> Router {
         .without_v07_checks();
 
     let routes = rate::add_routes(scrobble::add_routes(timeline::add_routes(
-        playback::add_routes(photo::add_routes(prefs::add_routes(routes))),
+        playback::add_routes(photo::add_routes(prefs::add_routes(
+            activities::add_routes(routes),
+        ))),
     )));
 
     // Added last so a real handler registered above always wins over its stub.
