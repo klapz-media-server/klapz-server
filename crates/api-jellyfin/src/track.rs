@@ -20,7 +20,7 @@ macro_rules! track_fields {
         r"
 fragment JellyfinTrack on MediaStream {
     id kind position codec language { tag } channels bitrate isDefault isForced isExternal title
-    profile bitDepth estimatedBitrate
+    profile bitDepth estimatedBitrate translation { language }
     stated { language name handlerName timeBase codecTag }
     video { width height frameRate level refFrames scan isAnamorphic chromaSubsampling
             hasHdr10Plus averageFrameRate realFrameRate displayAspectRatio sampleAspectRatio
@@ -70,6 +70,9 @@ pub struct Track {
     pub audio: Option<AudioAnalysis>,
     pub subtitle: Option<SubtitleAnalysis>,
     pub traits: Traits,
+    /// Set on a subtitle a language model translates.
+    #[serde(default)]
+    pub translation: Option<serde_json::Value>,
 }
 
 /// What the file states of a track as ffprobe printed it; empty for an imported file.
@@ -957,6 +960,10 @@ fn display_title(track: &Track, kind: &str, labels: &Labels<'_>) -> String {
         }
         _ => {
             attributes.push(labels.language().unwrap_or_else(|| "Undefined".to_owned()));
+            // What a player shows to tell a language model's translation from the file's own.
+            if track.translation.is_some() {
+                attributes.push("AI".to_owned());
+            }
             if track.traits.is_hearing_impaired {
                 attributes.push("Hearing Impaired".to_owned());
             }
@@ -1167,6 +1174,7 @@ pub(crate) mod tests {
 
     pub fn track(kind: &str, codec: &str) -> Track {
         Track {
+            translation: None,
             id: klapz_api::GlobalId::encode("MediaStream", 1),
             kind: kind.to_owned(),
             position: 0,

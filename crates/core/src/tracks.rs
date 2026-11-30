@@ -81,6 +81,7 @@ mod tests {
         forced: bool,
     ) -> MediaStream {
         MediaStream {
+            translation: None,
             id: StreamId::new(id),
             file_id: PartId::new(1),
             kind,

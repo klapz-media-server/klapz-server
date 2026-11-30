@@ -13,6 +13,8 @@ klapz-api-plex.workspace = true
 klapz-api-jellyfin.workspace = true
 klapz-api-mcp.workspace = true
 klapz-transcoder.workspace = true
+# Subtitles translated by a language model, over a provider an owner chooses.
+klapz-translator.workspace = true
 klapz-db.workspace = true
 # Reading files through ffprobe and ffmpeg-plex, for library scans.
 klapz-scanner = { workspace = true, features = ["engine"] }

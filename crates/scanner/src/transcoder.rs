@@ -29,6 +29,24 @@ fn resolve(configured: Option<OsString>, beside: Option<&Path>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(executable("ffmpeg")))
 }
 
+/// `FFMPEG_EXTERNAL_LIBS` for Plex's codecs in `directory`, in the form Plex's build expects:
+/// backslashes, colons and spaces escaped once, and on Windows the extended-length prefix.
+pub fn external_libs_value(directory: &Path) -> String {
+    let slash = char::from(92);
+    let double = format!("{slash}{slash}");
+    let escaped = directory
+        .display()
+        .to_string()
+        .replace(slash, &double)
+        .replace(':', &format!("{slash}:"))
+        .replace(' ', &format!("{slash} "));
+    if cfg!(windows) {
+        format!("{double}{double}?{double}{escaped}{double}")
+    } else {
+        format!("{escaped}/")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

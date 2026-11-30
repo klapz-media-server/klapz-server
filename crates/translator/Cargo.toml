@@ -1,0 +1,26 @@
+[package]
+name = "klapz-translator"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+klapz-core.workspace = true
+async-trait.workspace = true
+genai.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+# The HTTP client genai runs on, its own major version (the workspace's `reqwest` is 0.12). Only
+# here, as genai's: TLS through rustls without a provider, which this crate supplies.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+# rustls on `ring`, the crypto backend already in the tree, with the Mozilla roots the
+# workspace's reqwest trusts too.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

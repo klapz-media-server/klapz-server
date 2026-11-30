@@ -31,7 +31,8 @@ How Plex does each part: `docs/plex/scanner/discovery.md`, `matching.md`, `analy
 The server never opens a media file to look inside it. Every action on one (probing, hashing,
 measuring, decoding, extracting a track, subtitle, attachment, artwork or frame) goes through
 `klapz-ffmpeg` or its ffprobe (`klapz-ffmpeg -probe`), run as children by
-`klapz-scanner` (`engine/`: `probe`, `identify`, `loudness`, `fingerprint`, `extract_subtitle`,
+`klapz-scanner` (`engine/`: `probe`, `identify`, `loudness`, `fingerprint`, `extract_subtitle(s)`,
+`extract_subtitles_as` and `decode_teletext` for players and translations (see the subtitles rule),
 `preview_index`, `chapter_thumbs`, `artwork`) and read into `klapz_scanner::report`. No
 container/codec crate (`mp4`, `matroska`, `symphonia`, libav…), no hand-written byte parser. A
 need ffmpeg-plex does not meet is a patch to ffmpeg-plex. The scanner creates no directory,

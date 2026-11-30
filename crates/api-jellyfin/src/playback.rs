@@ -82,6 +82,7 @@ struct DeviceProfile {
     #[serde(deserialize_with = "lenient::number")]
     max_streaming_bitrate: Option<i64>,
     direct_play_profiles: Vec<DirectPlayProfile>,
+    subtitle_profiles: Vec<crate::subtitles::SubtitleProfile>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -222,7 +223,10 @@ async fn with_files_read(
     playable_item(state, item_id).await
 }
 
-async fn playable_item(state: &JellyfinState, item: &str) -> Result<Item, JellyfinError> {
+pub(crate) async fn playable_item(
+    state: &JellyfinState,
+    item: &str,
+) -> Result<Item, JellyfinError> {
     let global = id::global_of_type(item, klapz_api::item::ITEM_TYPE)?;
     let data: NodeData<Item> = gql::query(
         &state.schema,
@@ -234,7 +238,11 @@ async fn playable_item(state: &JellyfinState, item: &str) -> Result<Item, Jellyf
 }
 
 /// The track of a file Jellyfin names by its index.
-fn track_at<'a>(tracks: &'a [Track], index: Option<i32>, kind: &str) -> Option<&'a Track> {
+pub(crate) fn track_at<'a>(
+    tracks: &'a [Track],
+    index: Option<i32>,
+    kind: &str,
+) -> Option<&'a Track> {
     let index = index?;
     tracks
         .iter()
@@ -363,6 +371,13 @@ async fn playback_info(
             source["TranscodingSubProtocol"] = json!("hls");
             source["TranscodingContainer"] = json!("ts");
         }
+        crate::subtitles::deliver(
+            &mut source,
+            &item_id,
+            &source_id,
+            &token,
+            crate::subtitles::delivered_format(&profile.subtitle_profiles),
+        );
         sources.push(source);
     }
     if sources.is_empty() {
@@ -441,7 +456,7 @@ struct StreamError {
 }
 
 /// The file a stream request names, with its tracks: `MediaSourceId`, or the item's first.
-fn file_of<'a>(
+pub(crate) fn file_of<'a>(
     item: &'a Item,
     source: Option<&str>,
 ) -> Result<&'a crate::dto::File, JellyfinError> {

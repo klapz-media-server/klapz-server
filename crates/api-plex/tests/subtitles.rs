@@ -58,6 +58,7 @@ fn path_of(extension: &str) -> String {
 
 fn track(id: i64, kind: StreamKind, position: i32, codec: &str, language: &str) -> MediaStream {
     MediaStream {
+        translation: None,
         id: StreamId::new(id),
         file_id: PartId::new(PART),
         kind,
@@ -191,12 +192,46 @@ fn section(id: i64) -> LibrarySection {
 }
 
 struct Server {
+    api: ApiContext,
     schema: ApiSchema,
     disk: Arc<StubStreams>,
 }
 
 impl Server {
     fn new() -> Self {
+        Self::with_settings(klapz_core::testing::InMemorySettings::default(), None)
+    }
+
+    /// The server once an owner set translation up into `languages`.
+    async fn translating(languages: &str) -> Self {
+        let settings = klapz_core::testing::InMemorySettings::default();
+        let cipher = klapz_core::settings::SettingsCipher::from_secret(&"k".repeat(32)).unwrap();
+        let update = |key: &str, value: &str| klapz_core::settings::SettingUpdate {
+            key: key.to_owned(),
+            value: Some(value.to_owned()),
+        };
+        klapz_core::settings::update_settings(
+            &settings,
+            Some(&cipher),
+            &[
+                update("subtitles.translation.enabled", "true"),
+                update("subtitles.translation.languages", languages),
+                update("subtitles.translation.model", "a-model"),
+                update("subtitles.translation.api_key", "sk-secret"),
+            ],
+            klapz_core::UserId::new(1),
+            0,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        Self::with_settings(settings, Some(cipher))
+    }
+
+    fn with_settings(
+        settings: klapz_core::testing::InMemorySettings,
+        cipher: Option<klapz_core::settings::SettingsCipher>,
+    ) -> Self {
         let disk = Arc::new(StubStreams::default());
         disk.sidecars.lock().unwrap().extend([
             (path_of("de.srt"), GERMAN_TEXT.as_bytes().to_vec()),
@@ -208,7 +243,7 @@ impl Server {
             path: DIRECTORY.to_owned(),
             created_at: 0,
         }]);
-        let schema = build_schema(ApiContext {
+        let api = ApiContext {
             capabilities: ServerCapabilities::new(ServerIdentity::new(MACHINE, "0.1.0-dev"), 0),
             library: Arc::new(library),
             metadata: Arc::new(metadata()),
@@ -221,11 +256,17 @@ impl Server {
             watch: Arc::new(klapz_core::testing::InMemoryWatch::default()),
             streams: Arc::clone(&disk) as Arc<dyn klapz_core::stream::StreamEngine>,
             session_locks: Arc::default(),
-            settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+            settings: std::sync::Arc::new(settings),
+            settings_cipher: cipher.map(Arc::new),
+            translator: None,
             scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
             matching: None,
-        });
-        Self { schema, disk }
+        };
+        Self {
+            schema: build_schema(api.clone()),
+            api,
+            disk,
+        }
     }
 
     async fn send_as(
@@ -686,4 +727,109 @@ async fn a_search_finds_nothing_after_the_references_checks() {
         )
         .await;
     assert_eq!(answer.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_translation_is_listed_per_language_after_the_files_own_subtitles() {
+    let server = Server::translating("fr,en,es").await;
+    let streams = server.subtitle_streams().await;
+    let translated: Vec<&Value> = streams
+        .iter()
+        .filter(|stream| {
+            stream["displayTitle"]
+                .as_str()
+                .is_some_and(|title| title.ends_with("(AI)"))
+        })
+        .collect();
+    // French is the source's own language: English and Spanish alone.
+    assert_eq!(translated.len(), 2, "{streams:#?}");
+    for stream in &translated {
+        assert_eq!(stream["codec"], "srt");
+        assert!(stream.get("index").is_none());
+        assert!(stream.get("file").is_none());
+        let id = stream["id"].as_i64().unwrap();
+        assert_eq!(stream["key"], format!("/library/streams/{id}"));
+    }
+    // Without translation set up, nothing more than the file's.
+    let plain = Server::new().subtitle_streams().await;
+    assert_eq!(plain.len() + 2, streams.len());
+}
+
+#[tokio::test]
+async fn reading_a_translation_sends_the_player_to_the_address_it_is_made_at() {
+    let server = Server::translating("en").await;
+    let streams = server.subtitle_streams().await;
+    let english = streams
+        .iter()
+        .find(|stream| {
+            stream["displayTitle"]
+                .as_str()
+                .is_some_and(|title| title.ends_with("(AI)"))
+        })
+        .unwrap();
+    let id = english["id"].as_i64().unwrap();
+
+    let track = klapz_api::GlobalId::encode(klapz_api::media::STREAM_TYPE, id);
+    for (asked, address, token) in [
+        (
+            "srt",
+            format!("/subtitles/{track}.srt?token=a+b%2F"),
+            "a b/",
+        ),
+        (
+            "vtt",
+            format!("/subtitles/{track}.vtt?token=a+b%2F"),
+            "a b/",
+        ),
+    ] {
+        let answer = server
+            .send_as(
+                klapz_core::testing::owner(),
+                Method::GET,
+                &format!("/library/streams/{id}.{asked}"),
+                &[("X-Plex-Token", token)],
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(answer.headers[header::LOCATION], address.as_str());
+    }
+    assert_eq!(
+        server
+            .status(Method::GET, &format!("/library/streams/{id}.pgs"))
+            .await,
+        StatusCode::NOT_FOUND
+    );
+
+    // What the address then reads, as the official API's rights let the caller.
+    let request = klapz_api::translation::subtitle_request(
+        &server.api,
+        &klapz_core::testing::owner(),
+        &track,
+        klapz_core::stream::SubtitleFormat::Srt,
+    )
+    .await
+    .unwrap();
+    let stranger = Principal {
+        libraries: LibraryAccess::Only(HashMap::new()),
+        ..klapz_core::testing::owner()
+    };
+    assert!(matches!(
+        klapz_api::translation::subtitle_request(
+            &server.api,
+            &stranger,
+            &track,
+            klapz_core::stream::SubtitleFormat::Srt,
+        )
+        .await,
+        Err(klapz_api::translation::SubtitleRefusal::NotFound)
+    ));
+    let klapz_core::stream::SubtitleOrigin::Track(track) = &request.origin else {
+        panic!("a translation is a track of the file");
+    };
+    let order = track.translation.as_deref().unwrap();
+    assert_eq!(order.to.code, "en");
+    assert_eq!(order.from.map(|language| language.code), Some("fr"));
+    // The file's first complete French subtitle: not the forced one, shown first.
+    assert_eq!(order.source_key, "3");
+    assert_eq!(order.work.as_deref(), Some("Soul (2020)"));
 }

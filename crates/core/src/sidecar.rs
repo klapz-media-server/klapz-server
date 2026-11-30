@@ -164,6 +164,7 @@ mod tests {
 
     fn stored(url: Option<&str>) -> MediaStream {
         MediaStream {
+            translation: None,
             id: StreamId::new(1),
             file_id: PartId::new(1),
             kind: StreamKind::Subtitle,

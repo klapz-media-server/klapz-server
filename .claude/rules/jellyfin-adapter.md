@@ -21,6 +21,10 @@ condition here.
   `extension_device`. Every user sees one server id derived from the machine identifier, and none
   is an administrator to Jellyfin's clients.
 - A teletext stream's pages share one `index`: list the first page only.
+- Text subtitles are delivered apart (`DeliveryMethod: External`) in the first `External` format
+  of the device profile written here, WebVTT without one, at
+  `/Videos/{id}/{source}/Subtitles/{index}/0/Stream.{ext}`, which answers `307` to
+  `/subtitles/{id}.{ext}?token=` (see the subtitles rule); its start ticks are ignored.
 
 ## Measuring
 

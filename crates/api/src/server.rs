@@ -188,4 +188,16 @@ impl Server {
     ) -> Result<Connection<OpaqueCursor, ServerSettingObject, EmptyFields, EmptyFields>> {
         crate::settings::server_settings(context, namespace, after, first).await
     }
+
+    /// The models a provider of subtitle translation offers, as its API lists them, for an
+    /// owner choosing `subtitles.translation.model`: asked with the key and address set when it
+    /// is the provider set. For the server's owners only.
+    async fn subtitle_translation_models(
+        &self,
+        context: &Context<'_>,
+        #[graphql(desc = "One of `subtitles.translation.provider`'s choices: `openai`.")]
+        provider: String,
+    ) -> Result<Vec<String>> {
+        crate::translation::models(context, &provider).await
+    }
 }

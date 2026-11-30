@@ -37,7 +37,7 @@ const EVERYWHERE: &[(&str, &str)] = &[
     // The reference's prober states one reference frame for every video; ours, H.264's
     // sequence header.
     ("RefFrames", "ref-frames"),
-    // Attachments are not delivered here.
+    // Attachments are not delivered here, and a subtitle is delivered at an address of ours.
     ("DeliveryUrl", "delivery"),
 ];
 
@@ -186,6 +186,8 @@ async fn jellyfin_app(connection: &klapz_db::DatabaseConnection) -> axum::Router
         streams: Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     });

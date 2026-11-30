@@ -517,9 +517,20 @@ impl Track {
         self.0.is_forced
     }
 
-    /// Whether the track lives in a separate file next to the media rather than inside it.
+    /// Whether the track lives in a separate file rather than inside the media: a sidecar next
+    /// to it, or a translation.
     async fn is_external(&self) -> bool {
-        self.0.external_path.is_some()
+        self.0.external_path.is_some() || self.0.translation.is_some()
+    }
+
+    /// Set on a subtitle a language model translates from another of the file's: offered in
+    /// every language an owner allows (`subtitles.translation.*` settings), made the first time
+    /// it is read, kept from then on. Read it at `/subtitles/{id}.{srt|vtt|ass}?token=…`, as any
+    /// subtitle, or name it to `startStream`.
+    async fn translation(&self) -> Option<crate::translation::SubtitleTranslation> {
+        self.0
+            .translation
+            .map(crate::translation::SubtitleTranslation)
     }
 
     /// The file a subtitle kept apart from its media lives in, and its text. Null for a track

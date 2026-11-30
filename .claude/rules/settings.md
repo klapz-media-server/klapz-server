@@ -10,7 +10,9 @@ paths:
 # Server settings
 
 - Every setting is declared in `settings::DEFINITIONS`: key, kind (`Choice`, bounded `Integer`, perhaps
-  `optional` — empty for none, `Boolean`, `Address`), default, description. A test holds keys to the grammar and defaults to
+  `optional` — empty for none, `Boolean`, `Address`, `Languages` — ISO 639-1 codes
+  `core::translation` knows, each once in its table's order, `Text` on one line with a length,
+  `Secret`), default, description. A test holds keys to the grammar and defaults to
   their kind.
 - Key grammar: dotted lower-case words, at least two, each `[a-z][a-z0-9_]*`, ≤ 96 chars, the
   machinery first (`transcoder.h264.preset`); `general.*` is the server's as a whole
@@ -23,8 +25,15 @@ paths:
   which that library follows instead of the server's; a null in `updateLibrarySettings` makes it
   follow the server again. Owners only (`Library.settings`, `isInherited`, `serverValue`); a
   server-only setting is refused there (`SERVER_ONLY`).
-- `analysis.*` switches and sizes the analysis' tasks (see the scan rule).
+- `analysis.*` switches and sizes the analysis' tasks (see the scan rule); `subtitles.translation.*`
+  sets translation up (see the subtitles rule).
 - `markers.*` switches intro and credits detection and sizes it (see the detection rule).
+- A `Secret` is written and never read back: `core` seals it with AES-256-GCM under the SHA-256
+  of `KLAPZ_SETTINGS_KEY` (`SettingsCipher`, the key as associated data, `v1:` and base64 of
+  nonce and ciphertext) before storage sees it; `ServerSetting.value` is empty for it,
+  `isDefault` says whether one is set, and only the machinery opens it (`secret_of`). Without the
+  key it is refused (`NO_SETTINGS_KEY`), forgetting one still works, and one that no longer
+  opens reads as unset with a warning. No secret is per library.
 - Read at every use, so a change applies without restart. A child process gets the engine's own
   type, never the stored text.
 - What is needed before the database is readable (bind address, database URL, secrets,

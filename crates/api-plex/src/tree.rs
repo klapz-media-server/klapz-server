@@ -177,6 +177,7 @@ fragment TreeVersion on MediaVersion {
       id
       kind
       position
+      translation { language }
       codec
       language { tag }
       channels
@@ -365,6 +366,9 @@ struct GqlTrack {
     id: String,
     kind: String,
     position: i32,
+    /// A translation, which no row holds: the tree leaves it out.
+    #[serde(default)]
+    translation: Option<serde_json::Value>,
     codec: Option<String>,
     #[serde(default, deserialize_with = "crate::gql::locale::optional_tag")]
     language: Option<String>,
@@ -739,6 +743,7 @@ fn tree_part(file: &GqlFile, metadata_type: Option<i32>) -> Result<TreePart, Api
     let mut tracks = file
         .streams
         .iter()
+        .filter(|track| track.translation.is_none())
         .map(|track| Ok((number_of(&track.id)?, track)))
         .collect::<Result<Vec<_>, ApiError>>()?;
     // By index then id, captions carried in the video sharing its index; sidecar files,

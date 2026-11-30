@@ -224,7 +224,7 @@ pub(crate) async fn choose_tracks(
         .await?
         .ok_or_else(|| async_graphql::Error::new("no such file"))?;
     let api = context.data::<ApiContext>()?;
-    let streams = api.metadata.streams_for(&[id]).await?;
+    let streams = crate::translation::tracks_of(api, &[id]).await?;
     let track_of = |track: &ID, kind: StreamKind| {
         GlobalId::decode(track)
             .ok()
