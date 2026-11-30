@@ -7,8 +7,8 @@ use std::path::Path;
 
 use tokio::process::Command;
 
-use crate::engine::{input, output, probe, seconds, ScanError, Tools};
-use crate::report::{FrameSignal, FrameSignals, TrackKind};
+use crate::engine::{input, output, seconds, Picture, ScanError, Tools};
+use crate::report::{FrameSignal, FrameSignals};
 
 /// The reference's sampling: a frame every two seconds.
 const INTERVAL_MS: u64 = 2_000;
@@ -27,16 +27,15 @@ pub async fn frame_signals(
     path: &Path,
     from_ms: u64,
 ) -> Result<FrameSignals, ScanError> {
-    let track = probe::tracks(tools, path)
+    let picture = Picture::of(tools, path)
         .await?
-        .into_iter()
-        .find(|track| track.kind == TrackKind::Video && !track.disposition.attached_picture)
-        .map(|track| track.index)
         .ok_or_else(|| ScanError::Unsupported("the file has no video track".to_owned()))?;
+    let track = picture.index;
     let output = output(
         "ffmpeg",
         Command::new(&tools.ffmpeg)
             .args(["-hide_banner", "-nostats", "-loglevel", "error"])
+            .args(picture.decoder())
             .args(["-skip_frame", "nokey", "-ss", &seconds(from_ms), "-i"])
             .arg(input(path))
             .args(["-map", &format!("0:{track}"), "-an", "-sn", "-dn", "-vf"])

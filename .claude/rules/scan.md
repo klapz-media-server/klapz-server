@@ -69,6 +69,8 @@ reads is `.plexignore` (`MAX_IGNORE_FILE`).
   1–16), read before every round. Headers first (`MediaAnalyzer`, ≤ 1 min, always), which queue
   what the file calls for: packets (deep, ≤ 10 min, headers standing if it cannot finish),
   embedded subtitles, seeking thumbnails (BIF).
+- What decodes a file's video (BIF, frame signals, posters, chapter images) names libdav1d for
+  AV1 on that track (`engine::Picture`): ffmpeg's own AV1 decoder only drives hardware.
 - Subtitles and thumbnails go through `MediaExtractor` and live on disk by content hash, not in
   storage (`server::extracts`, `KLAPZ_EXTRACTS_DIR`), built in a working directory and moved in
   whole; found there, not made again for any copy; no content hash, no extraction.

@@ -5,7 +5,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-use crate::engine::{input, output_directory, produced, run, ScanError, Tools};
+use crate::engine::{input, output_directory, produced, run, Picture, ScanError, Tools};
 use crate::report::{FileRole, Produced};
 
 const MAGIC: [u8; 8] = [0x89, 0x42, 0x49, 0x46, 0x0D, 0x0A, 0x1A, 0x0A];
@@ -19,21 +19,25 @@ const NAME: &str = "index-sd.bif";
 ///
 /// # Errors
 ///
-/// [`ScanError::Unreadable`] when ffmpeg cannot decode the video, [`ScanError::File`] when the
-/// frames cannot be read back or the index written.
+/// [`ScanError::Unsupported`] when the file has no video, [`ScanError::Unreadable`] when ffmpeg
+/// cannot decode it, [`ScanError::File`] when the frames cannot be read back or the index
+/// written.
 pub async fn preview_index(
     tools: &Tools,
     path: &Path,
     interval_s: u32,
     out: &Path,
 ) -> Result<Produced, ScanError> {
+    let picture = Picture::of(tools, path)
+        .await?
+        .ok_or_else(|| ScanError::Unsupported("the file has no video track".to_owned()))?;
     let directory = output_directory(out)?;
     let frames = directory.join("bif-frames");
     fs::create_dir(&frames).map_err(|source| ScanError::File {
         path: frames.clone(),
         source,
     })?;
-    let result = extract_and_pack(tools, path, interval_s, &directory, &frames).await;
+    let result = extract_and_pack(tools, path, &picture, interval_s, &directory, &frames).await;
     // The frames are an intermediate; whatever happened, they do not stay behind.
     let _ = fs::remove_dir_all(&frames);
     let count = result?;
@@ -52,6 +56,7 @@ pub async fn preview_index(
 async fn extract_and_pack(
     tools: &Tools,
     path: &Path,
+    picture: &Picture,
     interval_s: u32,
     directory: &Path,
     frames: &Path,
@@ -63,15 +68,9 @@ async fn extract_and_pack(
     run(
         "ffmpeg",
         Command::new(&tools.ffmpeg)
-            .args([
-                "-hide_banner",
-                "-nostats",
-                "-loglevel",
-                "error",
-                "-skip_frame:v",
-                "nokey",
-                "-i",
-            ])
+            .args(["-hide_banner", "-nostats", "-loglevel", "error"])
+            .args(picture.decoder())
+            .args(["-skip_frame:v", "nokey", "-i"])
             .arg(input(path))
             .args([
                 "-threads",

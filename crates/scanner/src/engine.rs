@@ -265,6 +265,39 @@ fn produced(
 }
 
 /// Seconds as ffmpeg reads them, to the millisecond.
+/// A file's main picture: its first video track that is not a cover, the one `0:V:0` names.
+#[derive(Debug)]
+struct Picture {
+    index: u32,
+    codec: Option<String>,
+}
+
+impl Picture {
+    /// `None` for a file without one.
+    async fn of(tools: &Tools, path: &Path) -> Result<Option<Self>, ScanError> {
+        Ok(probe::tracks(tools, path)
+            .await?
+            .into_iter()
+            .find(|track| {
+                track.kind == report::TrackKind::Video && !track.disposition.attached_picture
+            })
+            .map(|track| Self {
+                index: track.index,
+                codec: track.codec,
+            }))
+    }
+
+    /// The input options naming the decoder to read it with, to go before `-i`. ffmpeg's own
+    /// AV1 decoder only drives hardware, and fails on every frame without it; the transcoder
+    /// names libdav1d for the same reason. Other codecs are left to ffmpeg.
+    fn decoder(&self) -> Vec<String> {
+        match self.codec.as_deref() {
+            Some("av1") => vec![format!("-codec:{}", self.index), "libdav1d".to_owned()],
+            _ => Vec::new(),
+        }
+    }
+}
+
 fn seconds(ms: u64) -> String {
     format!("{}.{:03}", ms / 1000, ms % 1000)
 }
@@ -291,5 +324,21 @@ mod tests {
         );
         assert!(corrupt.is_media_fault());
         assert!(!corrupt.is_tool_fault());
+    }
+
+    #[test]
+    fn av1_is_read_with_dav1d_on_its_own_track_and_the_rest_left_to_ffmpeg() {
+        let picture = |codec: &str| Picture {
+            index: 2,
+            codec: Some(codec.to_owned()),
+        };
+        assert_eq!(picture("av1").decoder(), ["-codec:2", "libdav1d"]);
+        assert!(picture("h264").decoder().is_empty());
+        assert!(Picture {
+            index: 0,
+            codec: None
+        }
+        .decoder()
+        .is_empty());
     }
 }
