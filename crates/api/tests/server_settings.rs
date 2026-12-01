@@ -120,6 +120,7 @@ async fn an_owner_reads_every_setting_with_its_default_in_force() {
             "analysis.concurrency.subtitles",
             "analysis.deep",
             "analysis.preview_thumbnails",
+            "analysis.preview_thumbnails_key_frames_only",
             "analysis.subtitles",
             "general.public_url",
             "markers.credits.enabled",
@@ -170,7 +171,7 @@ async fn an_owner_reads_every_setting_with_its_default_in_force() {
     );
 
     for (namespace, count) in [
-        ("analysis", 7),
+        ("analysis", 8),
         ("analysis.concurrency", 4),
         ("general", 1),
         ("transcoder", 2),
@@ -431,6 +432,8 @@ async fn a_library_follows_the_servers_analysis_until_an_owner_gives_it_its_own(
               "serverValue": "false", "updatedBy": null },
             { "key": "analysis.preview_thumbnails", "kind": "BOOLEAN", "value": "true",
               "isInherited": true, "serverValue": "true", "updatedBy": null },
+            { "key": "analysis.preview_thumbnails_key_frames_only", "kind": "BOOLEAN",
+              "value": "false", "isInherited": true, "serverValue": "false", "updatedBy": null },
             { "key": "analysis.subtitles", "kind": "BOOLEAN", "value": "true",
               "isInherited": true, "serverValue": "true", "updatedBy": null },
             { "key": "markers.credits.enabled", "kind": "BOOLEAN", "value": "true",

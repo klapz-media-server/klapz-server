@@ -9969,11 +9969,13 @@ type PreviewThumbnails {
 	"""
 	url: String!
 	"""
-	How far apart they are, in milliseconds.
+	How far apart they are meant to be, in milliseconds: no finer step finds another
+	picture. Drawn from key frames only (`analysis.preview_thumbnails_key_frames_only`),
+	each is at its key frame's time, closer or further apart where those are.
 	"""
 	intervalMs: Int!
 	"""
-	How many there are: the first at 0, the last at `(count - 1) × intervalMs`.
+	How many there are. A time past the last answers the last.
 	"""
 	count: Int!
 }

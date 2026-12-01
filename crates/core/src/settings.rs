@@ -158,7 +158,7 @@ pub const PREVIEW_THUMBNAILS_CONCURRENCY: SettingDefinition = concurrency(
     "analysis.concurrency.preview_thumbnails",
     "1",
     "How many files have their seeking thumbnails made at once, over every library. Each is a \
-     process decoding every key frame of a video.",
+     process decoding a whole video, or its key frames.",
 );
 
 pub const DEEP_ANALYSIS: SettingDefinition = SettingDefinition {
@@ -189,7 +189,17 @@ pub const PREVIEW_THUMBNAILS: SettingDefinition = SettingDefinition {
     default: "true",
     description: "Whether every video gets its seeking thumbnails, a picture every two seconds \
                   packed into a BIF, kept by the file's content hash: a copy of a file already \
-                  done is not done again. It decodes every key frame of the video.",
+                  done is not done again. It decodes the whole video.",
+    per_library: true,
+};
+
+pub const PREVIEW_THUMBNAILS_KEY_FRAMES_ONLY: SettingDefinition = SettingDefinition {
+    key: "analysis.preview_thumbnails_key_frames_only",
+    kind: SettingKind::Boolean,
+    default: "false",
+    description: "Whether seeking thumbnails are drawn from key frames only: several times \
+                  faster, but a picture is the key frame nearest a time, seconds from it where \
+                  key frames are far apart. Applies to thumbnails made from then on.",
     per_library: true,
 };
 
@@ -229,6 +239,7 @@ pub const DEFINITIONS: &[SettingDefinition] = &[
     SUBTITLE_EXTRACTION_CONCURRENCY,
     DEEP_ANALYSIS,
     PREVIEW_THUMBNAILS,
+    PREVIEW_THUMBNAILS_KEY_FRAMES_ONLY,
     SUBTITLE_EXTRACTION,
     PUBLIC_URL,
     DETECT_CREDITS,
@@ -1032,6 +1043,7 @@ mod tests {
             [
                 DEEP_ANALYSIS.key,
                 PREVIEW_THUMBNAILS.key,
+                PREVIEW_THUMBNAILS_KEY_FRAMES_ONLY.key,
                 SUBTITLE_EXTRACTION.key,
                 DETECT_CREDITS.key,
                 DETECT_INTROS.key

@@ -142,13 +142,25 @@ pub trait MediaExtractor: Send + Sync + std::fmt::Debug {
         &self,
         file: &FileLocation,
         hash: &ContentHash,
+        frames: PreviewFrames,
     ) -> Result<Extraction, AnalyzeError>;
 
     /// The seeking thumbnails kept for this content, when they were made.
     async fn preview_thumbnails(&self, hash: &ContentHash) -> Option<PreviewThumbnails>;
 }
 
-/// A content's seeking thumbnails, as kept: a picture every `interval_ms` from the start.
+/// Which frames seeking thumbnails are drawn from
+/// (`analysis.preview_thumbnails_key_frames_only`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewFrames {
+    /// The frame shown at every interval.
+    Every,
+    /// The first key frame of every interval, at its own time.
+    KeyFrames,
+}
+
+/// A content's seeking thumbnails, as kept: about a picture every `interval_ms`, each at the
+/// time of its frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreviewThumbnails {
     pub picture_count: u32,

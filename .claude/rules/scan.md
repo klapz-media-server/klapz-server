@@ -72,6 +72,10 @@ reads is `.plexignore` (`MAX_IGNORE_FILE`).
 - Seeking thumbnails are served by content hash at `/previews/{hash}/{ms}` (`server::extracts`),
   the picture nearest the time, read from our own BIF by `klapz_scanner::PreviewIndex` (offsets
   checked, pictures capped at 1 MiB); `MediaFile.previewThumbnails` says where, when one exists.
+  Each picture is filed at its frame's own time (`-frame_pts`, milliseconds): Plex files the
+  last key frame before a time at that time. From every frame decoded by default;
+  `analysis.preview_thumbnails_key_frames_only` (per library) takes each interval's first key
+  frame instead, several times faster.
 - What decodes a file's video (BIF, frame signals, posters, chapter images) names libdav1d for
   AV1 on that track (`engine::Picture`): ffmpeg's own AV1 decoder only drives hardware.
 - Subtitles and thumbnails go through `MediaExtractor` and live on disk by content hash, not in

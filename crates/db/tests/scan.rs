@@ -1383,6 +1383,7 @@ impl klapz_core::scan::MediaExtractor for BullReader {
         &self,
         _file: &klapz_core::files::FileLocation,
         _hash: &klapz_core::scan::ContentHash,
+        _frames: klapz_core::scan::PreviewFrames,
     ) -> Result<klapz_core::scan::Extraction, klapz_core::scan::AnalyzeError> {
         self.reads.lock().unwrap().push("thumbnails");
         Ok(klapz_core::scan::Extraction::Written)

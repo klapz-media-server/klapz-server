@@ -455,6 +455,7 @@ mod tests {
             &self,
             _file: &FileLocation,
             _hash: &ContentHash,
+            _frames: crate::scan::PreviewFrames,
         ) -> Result<Extraction, AnalyzeError> {
             Err(AnalyzeError::Unavailable(
                 "not run in these tests".to_owned(),

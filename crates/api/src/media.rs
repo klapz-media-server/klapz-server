@@ -436,7 +436,8 @@ pub(crate) fn filename_of(path: &str) -> &str {
 /// Where thumbnails are served, below which a content's are named by its hash.
 pub const PREVIEWS_PREFIX: &str = "/previews/";
 
-/// A file's seeking thumbnails: a small picture every `intervalMs` from the start.
+/// A file's seeking thumbnails: small pictures about `intervalMs` apart, each at the time of
+/// its frame.
 #[derive(Debug)]
 pub struct PreviewThumbnailsObject {
     hash: klapz_core::scan::ContentHash,
@@ -452,12 +453,14 @@ impl PreviewThumbnailsObject {
         format!("{PREVIEWS_PREFIX}{}", self.hash.as_str())
     }
 
-    /// How far apart they are, in milliseconds.
+    /// How far apart they are meant to be, in milliseconds: no finer step finds another
+    /// picture. Drawn from key frames only (`analysis.preview_thumbnails_key_frames_only`),
+    /// each is at its key frame's time, closer or further apart where those are.
     async fn interval_ms(&self) -> u32 {
         self.thumbnails.interval_ms
     }
 
-    /// How many there are: the first at 0, the last at `(count - 1) × intervalMs`.
+    /// How many there are. A time past the last answers the last.
     async fn count(&self) -> u32 {
         self.thumbnails.picture_count
     }

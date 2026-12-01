@@ -26,8 +26,8 @@ use crate::library::LibraryRepository;
 use crate::now_epoch;
 use crate::scan::{
     Activity, ActivityId, AnalysisProgress, AnalyzeError, ContentHash, Extraction, MediaAnalyzer,
-    MediaExtractor, MediaTask, PreviewThumbnails, QueueFilter, QueuedFile, ScanError,
-    ScanRepository, Stored, TaskScope, TaskSwitch,
+    MediaExtractor, MediaTask, PreviewFrames, PreviewThumbnails, QueueFilter, QueuedFile,
+    ScanError, ScanRepository, Stored, TaskScope, TaskSwitch,
 };
 use crate::settings::{self, SettingsRepository};
 
@@ -429,6 +429,24 @@ impl Shared {
         Ok(Outcome::Done)
     }
 
+    async fn preview_frames(
+        &self,
+        section: SectionId,
+    ) -> Result<PreviewFrames, settings::SettingsError> {
+        let switches = settings::switches(
+            self.tools.settings.as_ref(),
+            &[&settings::PREVIEW_THUMBNAILS_KEY_FRAMES_ONLY],
+        )
+        .await?;
+        Ok(
+            if switches.first().is_some_and(|switch| switch.is_on(section)) {
+                PreviewFrames::KeyFrames
+            } else {
+                PreviewFrames::Every
+            },
+        )
+    }
+
     /// Lists the task as under way until the guard is dropped, however the work ends.
     fn begin(&self, file: &QueuedFile, now: i64) -> Running<'_> {
         let mut state = self.lock();
@@ -463,7 +481,16 @@ impl Shared {
         let extracted = if file.task == MediaTask::Subtitles {
             extractor.extract_subtitles(location, hash).await
         } else {
-            extractor.generate_preview_thumbnails(location, hash).await
+            let frames = match self.preview_frames(file.section).await {
+                Ok(frames) => frames,
+                Err(error) => {
+                    tracing::error!(%error, "cannot read the thumbnail settings");
+                    return Outcome::Left;
+                }
+            };
+            extractor
+                .generate_preview_thumbnails(location, hash, frames)
+                .await
         };
         match extracted {
             Ok(extraction) => {
@@ -1039,9 +1066,14 @@ mod tests {
             &self,
             file: &FileLocation,
             hash: &ContentHash,
+            frames: PreviewFrames,
         ) -> Result<Extraction, AnalyzeError> {
             assert_eq!(hash.as_str(), HASH);
-            self.read(file, "thumbnails").await?;
+            let step = match frames {
+                PreviewFrames::Every => "thumbnails",
+                PreviewFrames::KeyFrames => "key frame thumbnails",
+            };
+            self.read(file, step).await?;
             Ok(Extraction::Written)
         }
     }
@@ -1223,6 +1255,32 @@ mod tests {
             "one change when every header is read, one when every packet is; none for what \
              is extracted"
         );
+    }
+
+    #[tokio::test]
+    async fn thumbnails_come_from_key_frames_where_a_library_says_so() {
+        let queue = Arc::new(Queue::with(&[(1, FILMS), (2, SERIES)]));
+        let reader = Arc::new(Reader {
+            hash: Some(HASH),
+            ..Reader::default()
+        });
+        let settings = Arc::new(InMemorySettings::default());
+        settings::update_library_settings(
+            settings.as_ref(),
+            SERIES,
+            &[turn(settings::PREVIEW_THUMBNAILS_KEY_FRAMES_ONLY.key, true)],
+            UserId::new(1),
+            1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let analysis = analysis_with(&queue, &reader, &settings);
+
+        analysis.analyze_library(FILMS).await.unwrap();
+        analysis.analyze_library(SERIES).await.unwrap();
+        assert_eq!(reader.count("thumbnails"), 1, "every frame, by default");
+        assert_eq!(reader.count("key frame thumbnails"), 1);
     }
 
     #[tokio::test]

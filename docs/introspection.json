@@ -25648,7 +25648,7 @@
             },
             {
               "name": "intervalMs",
-              "description": "How far apart they are, in milliseconds.",
+              "description": "How far apart they are meant to be, in milliseconds: no finer step finds another\npicture. Drawn from key frames only (`analysis.preview_thumbnails_key_frames_only`),\neach is at its key frame's time, closer or further apart where those are.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -25664,7 +25664,7 @@
             },
             {
               "name": "count",
-              "description": "How many there are: the first at 0, the last at `(count - 1) × intervalMs`.",
+              "description": "How many there are. A time past the last answers the last.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",

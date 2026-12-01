@@ -29,7 +29,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use klapz_core::files::FileLocation;
-use klapz_core::scan::{AnalyzeError, ContentHash, Extraction, MediaExtractor, PreviewThumbnails};
+use klapz_core::scan::{
+    AnalyzeError, ContentHash, Extraction, MediaExtractor, PreviewFrames, PreviewThumbnails,
+};
 use klapz_scanner::{PreviewIndex, Tools};
 
 use crate::analyzer::{analyze_error, TimedOut};
@@ -203,15 +205,20 @@ impl MediaExtractor for Extracts {
         &self,
         file: &FileLocation,
         hash: &ContentHash,
+        frames: PreviewFrames,
     ) -> Result<Extraction, AnalyzeError> {
         let FileLocation::Local(path) = file;
+        let frames = match frames {
+            PreviewFrames::Every => klapz_scanner::PreviewFrames::Every,
+            PreviewFrames::KeyFrames => klapz_scanner::PreviewFrames::KeyFrames,
+        };
         self.keep(
             hash,
             PREVIEW_INDEX,
             PREVIEW_INDEX,
             THUMBNAILS_TIMEOUT,
             |out| async move {
-                klapz_scanner::preview_index(&self.tools, path, THUMBNAIL_INTERVAL_S, &out)
+                klapz_scanner::preview_index(&self.tools, path, THUMBNAIL_INTERVAL_S, frames, &out)
                     .await
                     .map(drop)
             },
@@ -223,11 +230,7 @@ impl MediaExtractor for Extracts {
         let (index, _) = self.preview_index(hash).await?;
         Some(PreviewThumbnails {
             picture_count: u32::try_from(index.picture_count()).unwrap_or(u32::MAX),
-            interval_ms: index
-                .interval_ms()
-                .map_or(THUMBNAIL_INTERVAL_S * 1000, |interval| {
-                    u32::try_from(interval).unwrap_or(u32::MAX)
-                }),
+            interval_ms: THUMBNAIL_INTERVAL_S * 1000,
         })
     }
 }
@@ -334,7 +337,7 @@ mod tests {
         );
         assert_eq!(
             extracts
-                .generate_preview_thumbnails(&file, &hash())
+                .generate_preview_thumbnails(&file, &hash(), PreviewFrames::Every)
                 .await
                 .unwrap(),
             Extraction::AlreadyKept,

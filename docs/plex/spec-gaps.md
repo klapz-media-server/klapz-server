@@ -1073,6 +1073,15 @@ answers `200` with an empty body at once, as the reference's do, and the work sh
 - **`index` makes what is missing and nothing else.** `force=1` remakes nothing, as measured:
   the reference skips a part whose `index-sd.bif` exists, forced or not. What is extracted is
   kept by content, so a file whose copy has its thumbnails has them too.
+- **A thumbnail is filed at the time of its frame.** The reference decodes key frames only
+  (`GenerateBIFKeyframesOnly=1`, `docs/plex/scanner/analysis.md` §4) and files each picture at
+  the next two seconds, so it shows the last key frame before a time as the frame at it:
+  measured on a 150 s AV1 web release with key frames up to 7 s apart, pictures ran up to 6 s
+  early and the last 6 s had none. Here every frame is decoded by default, a picture every two
+  seconds as the reference's BIF lays them out (1.9 s for that file, against 0.14 s).
+  `analysis.preview_thumbnails_key_frames_only` takes the first key frame of every two seconds
+  instead, filed at its own time in milliseconds (a BIF separation of 1): 55 pictures in
+  0.43 s for that file, each the key frame nearest a time rather than the one before it.
 - An item the caller does not administer, or that does not exist, answers `404`; a music or
   photo library's `analyze` answers `501`, as its scan does. `thumbOffset` and `artOffset`,
   which place the posters the reference generates, change nothing: none is generated here.
