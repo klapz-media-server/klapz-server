@@ -7543,9 +7543,17 @@ type MediaStream implements Node {
 	"""
 	isForced: Boolean!
 	"""
-	Whether the track lives in a separate file next to the media rather than inside it.
+	Whether the track lives in a separate file rather than inside the media: a sidecar next
+	to it, or a translation.
 	"""
 	isExternal: Boolean!
+	"""
+	Set on a subtitle a language model translates from another of the file's: offered in
+	every language an owner allows (`subtitles.translation.*` settings), made the first time
+	it is read, kept from then on. Read it at `/subtitles/{id}.{srt|vtt|ass}?token=…`, as any
+	subtitle, or name it to `startStream`.
+	"""
+	translation: SubtitleTranslation
 	"""
 	The file a subtitle kept apart from its media lives in, and its text. Null for a track
 	inside the media.
@@ -11550,6 +11558,17 @@ type Server implements Node {
 		"""
 		first: Int
 	): ServerSettingConnection!
+	"""
+	The models a provider of subtitle translation offers, as its API lists them, for an
+	owner choosing `subtitles.translation.model`: asked with the key and address set when it
+	is the provider set. For the server's owners only.
+	"""
+	subtitleTranslationModels(
+		"""
+		One of `subtitles.translation.provider`'s choices: `openai`.
+		"""
+		provider: String!
+	): [String!]!
 }
 
 """
@@ -11602,7 +11621,8 @@ type ServerSetting {
 	perLibrary: Boolean!
 	"""
 	The value in force, in its canonical form: a choice as listed, a number in decimal,
-	`true` or `false`.
+	`true` or `false`, languages each once in the order of `choices`. Always empty for a
+	`SECRET`.
 	"""
 	value: String!
 	"""
@@ -11611,13 +11631,19 @@ type ServerSetting {
 	defaultValue: String!
 	"""
 	Whether no owner chose a value, the default being in force. A value an owner chose is
-	kept even when it equals the default.
+	kept even when it equals the default. A `SECRET` the server can no longer decrypt, its
+	`KLAPZ_SETTINGS_KEY` changed since, counts as none.
 	"""
 	isDefault: Boolean!
 	"""
-	The words a `CHOICE` takes, in the order the server lists them. Null for another kind.
+	The words a `CHOICE` takes, in the order the server lists them; the language codes a
+	`LANGUAGES` takes. Null for another kind.
 	"""
 	choices: [String!]
+	"""
+	The most characters a `TEXT` takes. Null for another kind.
+	"""
+	maxLength: Int
 	"""
 	The least value an `INTEGER` takes. Null for another kind.
 	"""
@@ -11627,7 +11653,8 @@ type ServerSetting {
 	"""
 	maximum: Int64
 	"""
-	Whether it takes the empty value, for none: an `ADDRESS` always, an `INTEGER` such as
+	Whether it takes the empty value, for none: an `ADDRESS`, `LANGUAGES`, `TEXT` and
+	`SECRET` always (an empty secret is forgotten), an `INTEGER` such as
 	`transcoder.h264.crf` when declared so.
 	"""
 	optional: Boolean!
@@ -11700,6 +11727,10 @@ enum ServerSettingErrorCode {
 	No library has this id.
 	"""
 	LIBRARY_NOT_FOUND
+	"""
+	A `SECRET` was given, and the server has no `KLAPZ_SETTINGS_KEY` to encrypt it with.
+	"""
+	NO_SETTINGS_KEY
 }
 
 """
@@ -11739,6 +11770,20 @@ enum ServerSettingKind {
 	after; in lower case. Empty for none.
 	"""
 	ADDRESS
+	"""
+	ISO 639-1 codes of languages subtitles are translated into, among `choices`, separated
+	by commas: `fr,es`, each once, in the order `choices` lists them. Empty for none.
+	"""
+	LANGUAGES
+	"""
+	Free text on one line, `maxLength` characters at most. Empty for none.
+	"""
+	TEXT
+	"""
+	Text on one line that is written and never read back: encrypted at rest, its `value`
+	always empty, `isDefault` telling whether one is set. Empty or null to forget it.
+	"""
+	SECRET
 }
 
 """
@@ -13213,6 +13258,21 @@ enum SubtitleFormatType {
 	of nothing else.
 	"""
 	TTML
+}
+
+type SubtitleTranslation {
+	"""
+	The language it is translated into, ISO 639-1: `fr`.
+	"""
+	language: String!
+	"""
+	The language's name in English: `French`.
+	"""
+	languageName: String!
+	"""
+	The subtitle of the same file it is translated from.
+	"""
+	source: MediaStream
 }
 
 """

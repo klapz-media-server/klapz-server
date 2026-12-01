@@ -208,15 +208,26 @@ impl Loader<MediaId> for FilesLoader {
     }
 }
 
-/// Loads the tracks of several files in one call.
+/// Loads the tracks of several files in one call, each file's translations after its own:
+/// the settings that offer them are read once per batch.
 #[derive(Debug, Clone)]
 pub struct StreamsLoader {
     repository: Arc<dyn MetadataRepository>,
+    settings: Arc<dyn klapz_core::settings::SettingsRepository>,
+    cipher: Option<Arc<klapz_core::settings::SettingsCipher>>,
 }
 
 impl StreamsLoader {
-    pub const fn new(repository: Arc<dyn MetadataRepository>) -> Self {
-        Self { repository }
+    pub const fn new(
+        repository: Arc<dyn MetadataRepository>,
+        settings: Arc<dyn klapz_core::settings::SettingsRepository>,
+        cipher: Option<Arc<klapz_core::settings::SettingsCipher>>,
+    ) -> Self {
+        Self {
+            repository,
+            settings,
+            cipher,
+        }
     }
 }
 
@@ -225,7 +236,10 @@ impl Loader<PartId> for StreamsLoader {
     type Error = Shared<MetadataError>;
 
     async fn load(&self, keys: &[PartId]) -> Result<HashMap<PartId, Self::Value>, Self::Error> {
-        let streams = self.repository.streams_for(keys).await.map_err(Arc::new)?;
+        let stored = self.repository.streams_for(keys).await.map_err(Arc::new)?;
+        let languages =
+            crate::translation::languages(self.settings.as_ref(), self.cipher.as_deref()).await;
+        let streams = klapz_core::translation::with_translations(stored, &languages);
 
         let mut grouped: HashMap<PartId, Self::Value> = HashMap::new();
         for stream in streams {

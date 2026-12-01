@@ -99,6 +99,8 @@ fn unauthenticated_with_scans(
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans,
         matching: None,
     });
@@ -484,6 +486,7 @@ async fn capabilities_encode_booleans_per_format() {
 /// Avatar's DTS track.
 fn avatar_audio() -> MediaStream {
     MediaStream {
+        translation: None,
         id: StreamId::new(920),
         file_id: PartId::new(910),
         kind: StreamKind::Audio,
@@ -853,6 +856,8 @@ fn items_app_reading(
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans,
         matching: None,
     });
@@ -1868,6 +1873,8 @@ fn app_as_user(user: i64, role: LibraryRole) -> axum::Router {
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     });
@@ -1923,6 +1930,8 @@ async fn app_as_paired_user() -> axum::Router {
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     });
@@ -2274,6 +2283,8 @@ async fn a_timeline_updates_the_session_of_its_playback_then_closes_it() {
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     });
@@ -3627,6 +3638,8 @@ fn editing_app(principal: Principal) -> axum::Router {
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     });
@@ -4943,6 +4956,8 @@ async fn playing(
         collections: std::sync::Arc::new(klapz_core::testing::InMemoryCollections::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     });
@@ -5249,6 +5264,8 @@ fn markers_app_over(store: std::sync::Arc<InMemoryMetadata>, principal: Principa
         collections: std::sync::Arc::new(klapz_core::testing::InMemoryCollections::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     });

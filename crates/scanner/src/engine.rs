@@ -26,7 +26,10 @@ pub use frames::frame_signals;
 pub use identity::identify;
 pub use loudness::loudness;
 pub use probe::{analysis_from_ffprobe, measure, probe};
-pub use subtitles::{extract_subtitle, extract_subtitles};
+pub use subtitles::{
+    decode_teletext, extract_subtitle, extract_subtitles, extract_subtitles_as, is_image,
+    is_teletext, is_text, StreamCopy, SubtitleFormat, SubtitleTarget, SubtitleTrack,
+};
 
 use crate::report;
 
@@ -36,6 +39,8 @@ pub struct Tools {
     pub ffmpeg: PathBuf,
     /// A separate ffprobe. Without one, ffmpeg-plex's own runs as `ffmpeg -probe`.
     pub ffprobe: Option<PathBuf>,
+    /// Where Plex's separately distributed codecs are, which Plex's own build needs.
+    pub codecs: Option<PathBuf>,
 }
 
 impl Tools {
@@ -44,6 +49,7 @@ impl Tools {
         Self {
             ffmpeg: crate::transcoder::binary(),
             ffprobe: std::env::var_os("KLAPZ_FFPROBE").map(PathBuf::from),
+            codecs: std::env::var_os("KLAPZ_TRANSCODER_CODECS").map(PathBuf::from),
         }
     }
 

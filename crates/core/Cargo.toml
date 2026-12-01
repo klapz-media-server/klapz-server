@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+aes-gcm.workspace = true
 argon2.workspace = true
 async-trait.workspace = true
 # PKCE's challenge is a SHA-256 in base64url.

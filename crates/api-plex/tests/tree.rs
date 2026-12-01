@@ -172,6 +172,7 @@ fn track_of(file: i64, track: &Value) -> MediaStream {
         _ => StreamKind::Subtitle,
     };
     MediaStream {
+        translation: None,
         id: StreamId::new(track["id"].as_i64().unwrap()),
         file_id: PartId::new(file),
         kind,
@@ -280,6 +281,8 @@ async fn schema(played_bull: bool) -> ApiSchema {
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     })

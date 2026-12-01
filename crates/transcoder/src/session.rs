@@ -31,6 +31,7 @@ use crate::plan::{
 };
 use crate::subtitle::{self, Extraction, SubtitleFormat};
 use crate::{TranscodeError, Transcoder};
+use klapz_scanner::transcoder::external_libs_value;
 
 /// Each session is a process and a directory of segments, and a client controls how many.
 const MAX_SESSIONS: usize = 4;
@@ -111,6 +112,8 @@ pub struct StreamRequest {
     pub asked_at: Instant,
     /// The file, already checked to lie within a library.
     pub source: PathBuf,
+    /// Its content's hash, which its extracted subtitles are kept under.
+    pub source_hash: Option<String>,
     pub video: Track,
     pub audio: Track,
     /// The stream starts on its top rung.
@@ -198,6 +201,13 @@ impl Burn<'_> {
 }
 
 impl StreamRequest {
+    fn subtitle_source(&self) -> subtitle::SubtitleSource {
+        subtitle::SubtitleSource {
+            path: self.source.clone(),
+            content_hash: self.source_hash.clone(),
+        }
+    }
+
     /// Whether this asks for what a running session already produces. A player may change quality
     /// under the same session id.
     fn produces_the_same_as(&self, other: &Self) -> bool {
@@ -851,6 +861,24 @@ struct RunPlan<'a> {
     callback: &'a str,
 }
 
+/// The subtitle a request burns in from a file of its own, which the process opens as its
+/// second input.
+fn burned_file(request: &StreamRequest) -> Option<&Path> {
+    match &request.subtitle {
+        Some(SubtitleDelivery::Burn { track, .. }) => track.file.as_deref(),
+        _ => None,
+    }
+}
+
+/// How a burned subtitle's stream is named: in the source, or first of the second input.
+fn subtitle_input(track: &Track) -> String {
+    if track.file.is_some() {
+        format!("1:{}", track.index)
+    } else {
+        format!("0:{}", track.index)
+    }
+}
+
 fn input_arguments(request: &StreamRequest, run: &RunPlan<'_>) -> Vec<String> {
     let StreamRequest {
         video,
@@ -903,6 +931,11 @@ fn input_arguments(request: &StreamRequest, run: &RunPlan<'_>) -> Vec<String> {
         "-start_at_zero",
         "-copyts",
     ]));
+    if let Some(file) = burned_file(request) {
+        // Read from its start, unseeked: its cues are on the media's timeline, which `-copyts`
+        // keeps the source on.
+        args.extend(["-i".to_owned(), format!("file:{}", file.display())]);
+    }
     if !encodes || start.is_none_or(|start| start <= 0.0) {
         args.extend(strings(&["-fps_mode", "cfr"]));
     }
@@ -1027,7 +1060,7 @@ fn video_arguments(
                     fonts,
                 }) => strings(&[
                     "-map_inlineass",
-                    &format!("0:{}", track.index),
+                    &subtitle_input(track),
                     "-filter_complex",
                     &format!("{scale};{}", burn_filter(track, size, fonts)),
                     "-map",
@@ -1148,7 +1181,7 @@ fn stream_arguments(
         // The filter draws only what this output decodes alongside: without it, nothing.
         args.extend(strings(&[
             "-map",
-            &format!("0:{}", subtitle.index),
+            &subtitle_input(subtitle),
             "-f",
             "null",
             "-codec",
@@ -1183,24 +1216,6 @@ const fn first_file(protocol: Protocol, chunk: u32) -> u32 {
     match protocol {
         Protocol::Dash => chunk + 1,
         Protocol::Hls => chunk,
-    }
-}
-
-/// The form Plex's build expects its codec directory in: backslashes, colons and spaces escaped
-/// once, and on Windows the extended-length prefix.
-pub(crate) fn external_libs_value(directory: &Path) -> String {
-    let slash = char::from(92);
-    let double = format!("{slash}{slash}");
-    let escaped = directory
-        .display()
-        .to_string()
-        .replace(slash, &double)
-        .replace(':', &format!("{slash}:"))
-        .replace(' ', &format!("{slash} "));
-    if cfg!(windows) {
-        format!("{double}{double}?{double}{escaped}{double}")
-    } else {
-        format!("{escaped}/")
     }
 }
 
@@ -1285,7 +1300,7 @@ fn remove_unowned(root: &Path, owned: &std::collections::HashSet<String>, settle
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if owned.contains(name.as_ref()) || subtitle::is_subtitle_directory(&name) {
+        if owned.contains(name.as_ref()) {
             continue;
         }
         let settled = entry
@@ -1366,7 +1381,7 @@ impl Transcoder {
     }
 
     /// Removes what a previous run's sessions left on disk, which a session cleans up itself
-    /// unless the server is killed before it can. The files' subtitles stay.
+    /// unless the server is killed before it can.
     pub fn remove_leftover_sessions(&self) {
         let entries = match std::fs::read_dir(&self.config.sessions_directory) {
             Ok(entries) => entries,
@@ -1376,11 +1391,7 @@ impl Transcoder {
                 return;
             }
         };
-        // The files' subtitles outlive the server; a session's directory never does.
         for entry in entries.flatten() {
-            if subtitle::is_subtitle_directory(&entry.file_name().to_string_lossy()) {
-                continue;
-            }
             let removed = if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 std::fs::remove_dir_all(entry.path())
             } else {
@@ -1415,7 +1426,7 @@ impl Transcoder {
         }
         let extractions = self
             .subtitles
-            .prepare(&self.config, &request.source, &wanted)
+            .prepare(&self.tools, &request.subtitle_source(), &wanted)
             .await;
         chosen.and(extractions.into_iter().next())
     }
@@ -2141,6 +2152,40 @@ impl Transcoder {
         Ok((extraction.bytes().await?, *format))
     }
 
+    /// The directory `source`'s translations are kept in, beside what else is made of its
+    /// content.
+    pub fn translations_directory(&self, source: &subtitle::SubtitleSource) -> PathBuf {
+        self.subtitles.translations_directory(source)
+    }
+
+    /// One subtitle of `source`, whole, in `format`: found where it was kept, or extracted, a
+    /// pass already under way for it shared. Outside any stream: what a player reads beside a
+    /// file it plays as it is, or what a translation starts from. A sidecar file is a source
+    /// of its own, its one track at index 0.
+    ///
+    /// # Errors
+    ///
+    /// [`TranscodeError::SubtitleExtraction`] when the track cannot be converted into `format`
+    /// or the engine fails.
+    pub async fn extract_subtitle(
+        &self,
+        source: &subtitle::SubtitleSource,
+        track: Track,
+        format: SubtitleFormat,
+    ) -> Result<Vec<u8>, TranscodeError> {
+        if !format.holds(&track.codec) {
+            return Err(TranscodeError::SubtitleExtraction);
+        }
+        let extraction = self
+            .subtitles
+            .prepare(&self.tools, source, &[(track, format)])
+            .await
+            .into_iter()
+            .next()
+            .ok_or(TranscodeError::SubtitleExtraction)?;
+        extraction.bytes().await
+    }
+
     /// The subtitle track at `position` of a session's file, whole, in the format it was
     /// prepared in when the session started: what a player switches to without starting anew.
     ///
@@ -2167,8 +2212,8 @@ impl Transcoder {
         let extraction = self
             .subtitles
             .prepare(
-                &self.config,
-                &session.request.source,
+                &self.tools,
+                &session.request.subtitle_source(),
                 &[(track.clone(), *format)],
             )
             .await
@@ -2361,6 +2406,7 @@ mod tests {
             index,
             codec: codec.to_owned(),
             language: Some(language.to_owned()),
+            file: None,
             language_code: Some(
                 match language {
                     "fr" => "fra",
@@ -2385,6 +2431,7 @@ mod tests {
             playback: None,
             asked_at: Instant::now(),
             source: PathBuf::from("x"),
+            source_hash: None,
             video: track(0, "h264", "en"),
             audio: track(1, "dca", "fr"),
             ladder: fixed(StreamPlan {
@@ -2564,6 +2611,28 @@ mod tests {
         assert!(joined.contains("osr=48000[3] -map [3]"), "{joined}");
         assert!(
             joined.ends_with("dash -map 0:3 -f null -codec ass nullfile"),
+            "{joined}"
+        );
+    }
+
+    #[test]
+    fn burns_a_subtitle_of_its_own_file_from_a_second_input() {
+        let fonts = Path::new("/fonts");
+        let mut asked = burned(1.0);
+        let mut translation = track(0, "srt", "fra");
+        translation.file = Some(PathBuf::from("/subtitles/ab/4_ai_fr.srt"));
+        asked.subtitle = Some(SubtitleDelivery::Burn {
+            track: translation,
+            scale: 1.0,
+        });
+        let joined = arguments(&asked, 1, Some(fonts)).join(" ");
+        assert!(
+            joined.contains("-copyts -i file:/subtitles/ab/4_ai_fr.srt"),
+            "{joined}"
+        );
+        assert!(joined.contains("-map_inlineass 1:0 "), "{joined}");
+        assert!(
+            joined.ends_with("-map 1:0 -f null -codec ass nullfile"),
             "{joined}"
         );
     }
@@ -3184,7 +3253,7 @@ mod tests {
     #[test]
     fn only_a_settled_directory_no_session_owns_is_removed() {
         let root = scratch_directory();
-        for name in ["owned", "orphan", "subtitle-aa"] {
+        for name in ["owned", "orphan"] {
             std::fs::create_dir_all(root.join(name)).unwrap();
         }
         let owned = std::iter::once("owned".to_owned()).collect();
@@ -3194,8 +3263,6 @@ mod tests {
         remove_unowned(&root, &owned, Duration::ZERO);
         assert!(root.join("owned").exists());
         assert!(!root.join("orphan").exists());
-        // A file's subtitles belong to no session, and are pruning's.
-        assert!(root.join("subtitle-aa").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

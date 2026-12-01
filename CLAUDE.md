@@ -28,6 +28,7 @@ history in `docs/`.
 | `transcoder` | `crates/transcoder`: ffmpeg supervision, images, backdrops, sidecars |
 | `scan` | `crates/scanner`, `core::scan`: libraries, roots, walking, analysis |
 | `detection` | `core::detection`: intros and credits from chapters, fingerprints and frames |
+| `subtitles` | subtitles read apart, where they are kept, their translation by a language model |
 | `metadata` | `crates/agents`, source metadata, artwork |
 | `search-and-listing` | listings, filters, sorts, search, shelves |
 | `viewer-state` | watch state, history, ratings, playlists, play queues, collections, markers, edits |

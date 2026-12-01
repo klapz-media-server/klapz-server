@@ -132,6 +132,8 @@ fn app() -> axum::Router {
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     });

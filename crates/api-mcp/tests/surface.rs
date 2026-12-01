@@ -49,6 +49,8 @@ fn surface() -> Surface {
         streams: Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: Arc::default(),
         settings: Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     });

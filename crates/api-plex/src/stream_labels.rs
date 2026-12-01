@@ -438,6 +438,10 @@ fn subtitle(stream: &GqlStream, language: Language) -> TrackLabels {
         .map(|tag| language_name(tag, language));
     // Each trait with the English words that, in a title, already say it.
     let mut traits: Vec<(&str, &[&str])> = Vec::new();
+    // What a player shows to tell a language model's translation from the file's own.
+    if stream.translation.is_some() {
+        traits.push(("(AI)", &[]));
+    }
     if stream.is_forced {
         traits.push((catalog.forced, &["forced"]));
     }

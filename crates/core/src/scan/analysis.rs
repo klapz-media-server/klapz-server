@@ -1192,7 +1192,7 @@ mod tests {
                 value: Some(limit.to_string()),
             })
             .collect();
-        settings::update_settings(settings.as_ref(), &updates, UserId::new(1), 0)
+        settings::update_settings(settings.as_ref(), None, &updates, UserId::new(1), 0)
             .await
             .unwrap()
             .unwrap();
@@ -1295,6 +1295,7 @@ mod tests {
         // Off for the server, on again for the series; thumbnails off for the films alone.
         settings::update_settings(
             settings.as_ref(),
+            None,
             &[turn(settings::DEEP_ANALYSIS.key, false)],
             owner,
             1,
@@ -1342,6 +1343,7 @@ mod tests {
 
         settings::update_settings(
             settings.as_ref(),
+            None,
             &[turn(settings::DEEP_ANALYSIS.key, true)],
             owner,
             2,
@@ -1367,6 +1369,7 @@ mod tests {
         let settings = Arc::new(InMemorySettings::default());
         settings::update_settings(
             settings.as_ref(),
+            None,
             &[
                 turn(settings::DEEP_ANALYSIS.key, false),
                 turn(settings::SUBTITLE_EXTRACTION.key, false),
@@ -1456,6 +1459,7 @@ mod tests {
         let owner = UserId::new(1);
         settings::update_settings(
             settings.as_ref(),
+            None,
             &[turn(settings::SUBTITLE_EXTRACTION.key, false)],
             owner,
             1,
@@ -1470,6 +1474,7 @@ mod tests {
 
         settings::update_settings(
             settings.as_ref(),
+            None,
             &[turn(settings::SUBTITLE_EXTRACTION.key, true)],
             owner,
             2,
@@ -1520,6 +1525,7 @@ mod tests {
         // Lowered while they run: those under way end, and no more start.
         settings::update_settings(
             analysis.shared.tools.settings.as_ref(),
+            None,
             &[SettingUpdate {
                 key: settings::SUBTITLE_EXTRACTION_CONCURRENCY.key.to_owned(),
                 value: Some("1".to_owned()),

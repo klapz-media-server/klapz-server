@@ -18294,7 +18294,7 @@
             },
             {
               "name": "isExternal",
-              "description": "Whether the track lives in a separate file next to the media rather than inside it.",
+              "description": "Whether the track lives in a separate file rather than inside the media: a sidecar next\nto it, or a translation.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -18304,6 +18304,18 @@
                   "name": "Boolean",
                   "ofType": null
                 }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "translation",
+              "description": "Set on a subtitle a language model translates from another of the file's: offered in\nevery language an owner allows (`subtitles.translation.*` settings), made the first time\nit is read, kept from then on. Read it at `/subtitles/{id}.{srt|vtt|ass}?token=…`, as any\nsubtitle, or name it to `startStream`.",
+              "args": [],
+              "type": {
+                "kind": "OBJECT",
+                "name": "SubtitleTranslation",
+                "ofType": null
               },
               "isDeprecated": false,
               "deprecationReason": null
@@ -30017,6 +30029,45 @@
               },
               "isDeprecated": false,
               "deprecationReason": null
+            },
+            {
+              "name": "subtitleTranslationModels",
+              "description": "The models a provider of subtitle translation offers, as its API lists them, for an\nowner choosing `subtitles.translation.model`: asked with the key and address set when it\nis the provider set. For the server's owners only.",
+              "args": [
+                {
+                  "name": "provider",
+                  "description": "One of `subtitles.translation.provider`'s choices: `openai`.",
+                  "type": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "SCALAR",
+                      "name": "String",
+                      "ofType": null
+                    }
+                  },
+                  "defaultValue": null
+                }
+              ],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "LIST",
+                  "name": null,
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "SCALAR",
+                      "name": "String",
+                      "ofType": null
+                    }
+                  }
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
             }
           ],
           "inputFields": null,
@@ -30159,7 +30210,7 @@
             },
             {
               "name": "value",
-              "description": "The value in force, in its canonical form: a choice as listed, a number in decimal,\n`true` or `false`.",
+              "description": "The value in force, in its canonical form: a choice as listed, a number in decimal,\n`true` or `false`, languages each once in the order of `choices`. Always empty for a\n`SECRET`.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -30191,7 +30242,7 @@
             },
             {
               "name": "isDefault",
-              "description": "Whether no owner chose a value, the default being in force. A value an owner chose is\nkept even when it equals the default.",
+              "description": "Whether no owner chose a value, the default being in force. A value an owner chose is\nkept even when it equals the default. A `SECRET` the server can no longer decrypt, its\n`KLAPZ_SETTINGS_KEY` changed since, counts as none.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -30207,7 +30258,7 @@
             },
             {
               "name": "choices",
-              "description": "The words a `CHOICE` takes, in the order the server lists them. Null for another kind.",
+              "description": "The words a `CHOICE` takes, in the order the server lists them; the language codes a\n`LANGUAGES` takes. Null for another kind.",
               "args": [],
               "type": {
                 "kind": "LIST",
@@ -30221,6 +30272,18 @@
                     "ofType": null
                   }
                 }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "maxLength",
+              "description": "The most characters a `TEXT` takes. Null for another kind.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "Int",
+                "ofType": null
               },
               "isDeprecated": false,
               "deprecationReason": null
@@ -30251,7 +30314,7 @@
             },
             {
               "name": "optional",
-              "description": "Whether it takes the empty value, for none: an `ADDRESS` always, an `INTEGER` such as\n`transcoder.h264.crf` when declared so.",
+              "description": "Whether it takes the empty value, for none: an `ADDRESS`, `LANGUAGES`, `TEXT` and\n`SECRET` always (an empty secret is forgotten), an `INTEGER` such as\n`transcoder.h264.crf` when declared so.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -30456,6 +30519,12 @@
               "description": "No library has this id.",
               "isDeprecated": false,
               "deprecationReason": null
+            },
+            {
+              "name": "NO_SETTINGS_KEY",
+              "description": "A `SECRET` was given, and the server has no `KLAPZ_SETTINGS_KEY` to encrypt it with.",
+              "isDeprecated": false,
+              "deprecationReason": null
             }
           ],
           "possibleTypes": null
@@ -30524,6 +30593,24 @@
             {
               "name": "ADDRESS",
               "description": "An address clients can be sent to: `http` or `https`, a host, perhaps a port, nothing\nafter; in lower case. Empty for none.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "LANGUAGES",
+              "description": "ISO 639-1 codes of languages subtitles are translated into, among `choices`, separated\nby commas: `fr,es`, each once, in the order `choices` lists them. Empty for none.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "TEXT",
+              "description": "Free text on one line, `maxLength` characters at most. Empty for none.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "SECRET",
+              "description": "Text on one line that is written and never read back: encrypted at rest, its `value`\nalways empty, `isDefault` telling whether one is set. Empty or null to forget it.",
               "isDeprecated": false,
               "deprecationReason": null
             }
@@ -34530,6 +34617,61 @@
               "deprecationReason": null
             }
           ],
+          "possibleTypes": null
+        },
+        {
+          "kind": "OBJECT",
+          "name": "SubtitleTranslation",
+          "description": null,
+          "fields": [
+            {
+              "name": "language",
+              "description": "The language it is translated into, ISO 639-1: `fr`.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "languageName",
+              "description": "The language's name in English: `French`.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "source",
+              "description": "The subtitle of the same file it is translated from.",
+              "args": [],
+              "type": {
+                "kind": "OBJECT",
+                "name": "MediaStream",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "inputFields": null,
+          "interfaces": [],
+          "enumValues": null,
           "possibleTypes": null
         },
         {

@@ -1365,6 +1365,33 @@ the reference's empty result after the same checks, a malformed language `400` r
 `500`: there is no subtitle provider here, and a fetch for the client would hand a third
 party what the server holds. The `PUT` has no route.
 
+### Subtitles translated by a language model
+
+The reference has nothing of the kind: this is ours alone, and nothing was measured. With
+`subtitles.translation.enabled` on, languages chosen (`subtitles.translation.languages`), a
+provider, a model and the provider's key (`subtitles.translation.api_key`, encrypted at rest),
+every file holding a complete text subtitle lists one more subtitle per chosen language that the
+subtitle is not already in (`core::translation`):
+
+- **The source** is a text subtitle inside the file (SubRip, ASS, WebVTT, `mov_text`, a
+  teletext page) or a sidecar, never pictures (PGS, DVD, DVB), never forced subtitles nor those
+  for the hearing impaired: of the rest, the one in the audio's original language, else English,
+  else the first.
+- **On a lookup** the track is a `Stream` like a sidecar — `key="/library/streams/{id}"`,
+  `codec="srt"`, no `index` nor `file` — whose `displayTitle` ends with `(AI)`: `Français
+  (AI)`, `Français (AI) (SRT Externe)`. Its id is derived from its file and its language
+  (from 2^48, below 2^53), no row holds it, and `/tree` leaves it out.
+- **`GET /library/streams/{id}.{srt,vtt,ass}`** answers `307` to the server's own
+  `/subtitles/{id}.{ext}?token=…`, the request's Plex token carried as `token`: the
+  translation is made the first time it is read, its lines sent batch after batch as the
+  provider answers, so that a player starts with the first minutes. Once whole it is kept beside
+  the file's extracted subtitles, `translations/{source}_ai_{language}.srt` under the file's
+  content hash (`KLAPZ_EXTRACTS_DIR`), never pruned, and read from there by every user. A run that fails
+  keeps nothing. Without a translation set up, `503`.
+- **`PUT /library/parts/{id}?subtitleStreamID=`** chooses it as any track; a conversion then
+  serves it beside the stream, or burns it in with `subtitles=burn`, which waits for the whole
+  translation.
+
 ### Play queues
 
 Measured on the reference with queues of its test libraries 27 (Soul) and 28 (Bull's two

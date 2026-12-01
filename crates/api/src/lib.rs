@@ -51,6 +51,7 @@ pub mod stated;
 pub mod stream;
 pub mod tag;
 pub mod theme;
+pub mod translation;
 pub mod user_rating;
 pub mod watch;
 

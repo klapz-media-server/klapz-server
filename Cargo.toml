@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "crates/db", "crates/api", "crates/transcoder", "crates/api-plex", "crates/api-jellyfin", "crates/api-mcp", "crates/server", "crates/scanner", "crates/agents"]
+members = ["crates/core", "crates/db", "crates/api", "crates/transcoder", "crates/api-plex", "crates/api-jellyfin", "crates/api-mcp", "crates/server", "crates/scanner", "crates/agents", "crates/translator"]
 resolver = "2"
 
 [workspace.package]
@@ -16,6 +16,7 @@ klapz-api-jellyfin = { path = "crates/api-jellyfin" }
 klapz-api-mcp = { path = "crates/api-mcp" }
 klapz-transcoder = { path = "crates/transcoder" }
 klapz-agents = { path = "crates/agents" }
+klapz-translator = { path = "crates/translator" }
 klapz-scanner = { path = "crates/scanner", default-features = false }
 
 async-graphql = { version = "7", features = ["dataloader"] }
@@ -29,6 +30,13 @@ argon2 = { version = "0.5", features = ["std"] }
 # Session tokens. Version 9 signs HS256 with `ring`, already in the tree through rustls; later
 # versions require choosing a new crypto backend.
 jsonwebtoken = { version = "9", default-features = false }
+# Secret settings encrypted at rest, AES-256-GCM in pure Rust (RustCrypto, as `sha2` and
+# `argon2`). Its own `getrandom` left out: nonces come from argon2's `OsRng`.
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+# Language models of a dozen providers behind one chat API, for translating subtitles. No
+# default features: they bring rustls with `aws-lc-rs`, a second crypto backend; the translator
+# hands it a client on `ring` instead.
+genai = { version = "0.7.6", default-features = false }
 axum = "0.8"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net", "fs", "signal"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "pnm", "webp"] }

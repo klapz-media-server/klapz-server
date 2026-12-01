@@ -376,6 +376,7 @@ mod tests {
             language: None,
             bitrate: None,
             teletext_page: None,
+            translation: None,
         };
         StreamOrder {
             key: key.to_owned(),
@@ -388,6 +389,7 @@ mod tests {
                 bitrate: None,
                 frame_rate: None,
                 duration_ms: None,
+                content_hash: None,
                 video: track.clone(),
                 audio: track,
                 subtitles: Vec::new(),

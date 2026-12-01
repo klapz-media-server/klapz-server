@@ -313,6 +313,7 @@ mod tests {
             tools: Tools {
                 ffmpeg: "klapz-test-no-such-ffmpeg".into(),
                 ffprobe: None,
+                codecs: None,
             },
             runs: AtomicU64::new(0),
         };

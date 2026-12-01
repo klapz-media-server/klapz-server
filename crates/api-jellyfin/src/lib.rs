@@ -33,6 +33,7 @@ mod query;
 mod response;
 mod segments;
 mod shows;
+mod subtitles;
 mod system;
 mod time;
 mod track;
@@ -147,6 +148,7 @@ pub fn router(state: JellyfinState) -> Router {
         .merge(segments::router())
         .merge(shows::router())
         .merge(playback::router())
+        .merge(subtitles::router())
         .fallback(not_found)
         .with_state(state)
         .layer(axum::middleware::from_fn(gql::run_as_caller));
