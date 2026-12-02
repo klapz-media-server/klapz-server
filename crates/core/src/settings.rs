@@ -573,9 +573,6 @@ impl SettingDefinition {
 /// and no `+`.
 fn plain_decimal(value: &str) -> Option<f64> {
     let rest = value.strip_prefix('-').unwrap_or(value);
-    if rest.is_empty() || rest.starts_with('+') || rest.contains(['e', 'E', '+']) {
-        return None;
-    }
     let mut seen_dot = false;
     let mut seen_digit = false;
     for c in rest.chars() {
