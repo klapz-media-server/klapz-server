@@ -354,10 +354,9 @@ pub const TONE_MAPPING_ENABLED: SettingDefinition = SettingDefinition {
     kind: SettingKind::Boolean,
     default: "true",
     description:
-        "Convert HDR video to SDR (BT.709) when it is converted for a player that does not \
-                  display HDR. Off, HDR is sent as it is, and looks washed out and grey on an SDR \
-                  screen. A player that displays HDR always gets it as it is. Applies from the \
-                  next stream.",
+        "Every encode of PQ or HLG video is tone-mapped to SDR (BT.709). Off, HDR goes as it \
+                  is, washed out on an SDR screen. A player that displays HDR can still get a \
+                  copy as it is. Applies from the next stream.",
     per_library: false,
     advanced: false,
 };
@@ -544,10 +543,10 @@ impl SettingDefinition {
                 .map(|number| number.to_string()),
             SettingKind::Decimal {
                 minimum, maximum, ..
-            } => value
-                .parse::<f64>()
-                .ok()
-                .filter(|number| number.is_finite() && (minimum..=maximum).contains(number))
+            } => plain_decimal(value)
+                .and_then(|number| {
+                    (number.is_finite() && (minimum..=maximum).contains(&number)).then_some(number)
+                })
                 // `+ 0.0` turns -0 into 0, and Display writes no exponent.
                 .map(|number| (number + 0.0).to_string()),
             SettingKind::Boolean => match value {
@@ -568,6 +567,25 @@ impl SettingDefinition {
         }
         .ok_or(SettingError::InvalidValue)
     }
+}
+
+/// A decimal as the kind takes it: optional leading `-`, digits, at most one `.`, no exponent
+/// and no `+`.
+fn plain_decimal(value: &str) -> Option<f64> {
+    let rest = value.strip_prefix('-').unwrap_or(value);
+    if rest.is_empty() || rest.starts_with('+') || rest.contains(['e', 'E', '+']) {
+        return None;
+    }
+    let mut seen_dot = false;
+    let mut seen_digit = false;
+    for c in rest.chars() {
+        match c {
+            '0'..='9' => seen_digit = true,
+            '.' if !seen_dot => seen_dot = true,
+            _ => return None,
+        }
+    }
+    seen_digit.then(|| value.parse().ok()).flatten()
 }
 
 /// Codes once each and in [`translation::LANGUAGES`] order, so that one choice has one form.
@@ -1201,11 +1219,11 @@ mod tests {
 
         let decimal = TONE_MAPPING_DESATURATION;
         assert_eq!(decimal.check(" 0.50 ").as_deref(), Ok("0.5"));
-        assert_eq!(decimal.check("+2").as_deref(), Ok("2"));
         assert_eq!(decimal.check("-0").as_deref(), Ok("0"));
-        assert_eq!(decimal.check("1e1").as_deref(), Ok("10"));
         assert_eq!(decimal.check("0.0000001").as_deref(), Ok("0.0000001"));
-        for refused in ["10.5", "-1", "", "NaN", "inf", "1,5", "2;rm"] {
+        for refused in [
+            "10.5", "-1", "", "NaN", "inf", "1,5", "2;rm", "1e1", "1E1", "+2", "2e0",
+        ] {
             assert_eq!(
                 decimal.check(refused),
                 Err(SettingError::InvalidValue),
