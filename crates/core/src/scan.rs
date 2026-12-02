@@ -142,7 +142,29 @@ pub trait MediaExtractor: Send + Sync + std::fmt::Debug {
         &self,
         file: &FileLocation,
         hash: &ContentHash,
+        frames: PreviewFrames,
     ) -> Result<Extraction, AnalyzeError>;
+
+    /// The seeking thumbnails kept for this content, when they were made.
+    async fn preview_thumbnails(&self, hash: &ContentHash) -> Option<PreviewThumbnails>;
+}
+
+/// Which frames seeking thumbnails are drawn from
+/// (`analysis.preview_thumbnails_key_frames_only`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewFrames {
+    /// The frame shown at every interval.
+    Every,
+    /// The first key frame of every interval, at its own time.
+    KeyFrames,
+}
+
+/// A content's seeking thumbnails, as kept: about a picture every `interval_ms`, each at the
+/// time of its frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreviewThumbnails {
+    pub picture_count: u32,
+    pub interval_ms: u32,
 }
 
 /// What an extraction came to.
@@ -219,6 +241,42 @@ impl MediaTask {
             Self::PreviewThumbnails => Some(&settings::PREVIEW_THUMBNAILS),
         }
     }
+}
+
+/// Names a task under way for as long as the process runs: a sequence, kept nowhere, so that
+/// a task done again later is another activity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ActivityId(i64);
+
+impl ActivityId {
+    #[must_use]
+    pub const fn new(id: i64) -> Self {
+        Self(id)
+    }
+
+    #[must_use]
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+/// A task being done on a file now, from the queue or because a player waits for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Activity {
+    pub id: ActivityId,
+    pub task: MediaTask,
+    pub section: SectionId,
+    pub part: PartId,
+    /// Unix seconds.
+    pub started_at: i64,
+}
+
+/// The files a request for tasks covers: every file of a library, or of one of its items — a
+/// film, an episode, or every episode of a season or a series.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskScope {
+    pub section: SectionId,
+    pub item: Option<RatingKey>,
 }
 
 /// Where an optional task is done.
@@ -385,8 +443,19 @@ pub trait ScanRepository: Send + Sync + std::fmt::Debug {
     /// place of whatever task they had left.
     async fn queue_again(&self, parts: &[PartId], now: i64) -> Result<(), ScanError>;
 
+    /// Queues `tasks` on the files of `scope` as asked for: each taken before the tasks of its
+    /// kind nobody asked for, and whether or not its kind is turned on for the library. A task
+    /// queued already becomes asked for. How many files it covers.
+    async fn request_tasks(
+        &self,
+        scope: TaskScope,
+        tasks: &[MediaTask],
+        now: i64,
+    ) -> Result<u64, ScanError>;
+
     /// Up to `limit` queued tasks, of distinct files, each a file's first task the filter
-    /// lets through: by [`MediaTask`]'s order, then each in the order it was queued.
+    /// lets through: by [`MediaTask`]'s order, then those asked for, then each in the order it
+    /// was queued.
     async fn queued_files(
         &self,
         limit: usize,

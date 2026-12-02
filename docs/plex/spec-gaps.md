@@ -1020,6 +1020,72 @@ and until its packets are measured, its rates and durations are the declared one
 deep analysis then overwrites in place: the tracks keep their ids and what viewers chose of
 them.
 
+### Activities, and the notification socket
+
+What the analysis does to a file is an activity while it runs (`activities` on the official
+API): its headers read, its packets measured, its subtitles extracted, its seeking thumbnails
+made. `GET /activities` lists those of the libraries the caller administers; a reader of a
+library sees none. Not captured: the reference was idle whenever it was measured, so the
+element is the spec's (`uuid`, `type`, `cancellable`, `userID`, `title`, `subtitle`,
+`progress`) and the rest comes from the binary and Plex Web.
+
+- **Plex Web shows an activity only for a `type` on its own list** (`media.generate.bif`,
+  `library.update.item.metadata`, `subtitle.download` and seventeen others) and draws `title:
+  subtitle`. Headers and packets are published as `library.update.item.metadata`, the
+  reference's activity for a new item whose media it analyzes, titled `Analyzing Media` and
+  `Deep Analysis` as its binary names them; thumbnails as `media.generate.bif`, *Generating
+  video preview thumbnails*. The reference has no activity for extracting subtitles, so ours is
+  `subtitle.download`, *Extracting Subtitles*: the only subtitle type Plex Web shows. `subtitle`
+  names the film, or the episode as the spec's example does, `Firefly S01 E05`.
+- **`uuid` is the activity's number** on the official API, not a UUID; clients only compare it.
+  `userID` is 1, the owner of the server the caller sees. `progress` is `-1`, which the spec
+  reads as indeterminate: none of this work reports how far it is.
+- **Nothing is cancellable.** Stopping a task would leave it queued, to start again at once, so
+  `DELETE /activities/{uuid}` answers `400` for one the caller sees and `404` otherwise, as the
+  spec says of an activity that cannot be cancelled and of an unknown one.
+- **Plex Web fetches `/activities` once its notification socket opens**, then follows
+  `activity` notifications (`started`, `updated`, `ended`). It connects to
+  `/:/websockets/notifications`, with an `s` the spec's `/:/websocket/notifications` lacks; both
+  are served. The socket sends `{"NotificationContainer": {"type": "activity", "size": 1,
+  "ActivityNotification": [{"event", "uuid", "Activity"}]}}` and nothing else: no timeline,
+  playing or status notification. It looks for changes every second, so work shorter than that —
+  most files' headers — is never announced, and it closes after five minutes, since it holds the
+  caller it opened with; Plex Web opens another. Opening it sets Plex Web's
+  `hasEventConnection`, which otherwise only stops it polling a subtitle download (none here)
+  and reconnecting when the primary server changes.
+
+### Asking for an analysis, or for thumbnails
+
+`PUT /library/metadata/{ids}/analyze`, `PUT /library/sections/{id}/analyze` and
+`PUT /library/metadata/{ids}/index` bind onto the official API's `runMediaTasks`, which also
+asks for a file's deep analysis and its subtitles extracted, which Plex has no route for. Each
+answers `200` with an empty body at once, as the reference's do, and the work shows in
+`/activities` when its turn comes.
+
+- **What is asked for goes first, and runs whatever the settings say.** It is taken before the
+  work of its kind a scan queued, and done even where `analysis.deep`, `analysis.subtitles` or
+  `analysis.preview_thumbnails` is off for the library; a library waiting for its next scan,
+  after a cancel or a file it could not open, is read again. On the reference, `analyze` runs
+  the scanner at once on the item and calls `index`, `chapterThumbs` and `intro` after it.
+- **An analysis reads the headers again**, which then queue what they call for as after a scan:
+  packets, subtitles, thumbnails, each where the library's settings turn it on. The reference
+  rewrote nothing for a file that had not changed (`docs/plex/scanner/analysis.md`, §1).
+- **`index` makes what is missing and nothing else.** `force=1` remakes nothing, as measured:
+  the reference skips a part whose `index-sd.bif` exists, forced or not. What is extracted is
+  kept by content, so a file whose copy has its thumbnails has them too.
+- **A thumbnail is filed at the time of its frame.** The reference decodes key frames only
+  (`GenerateBIFKeyframesOnly=1`, `docs/plex/scanner/analysis.md` §4) and files each picture at
+  the next two seconds, so it shows the last key frame before a time as the frame at it:
+  measured on a 150 s AV1 web release with key frames up to 7 s apart, pictures ran up to 6 s
+  early and the last 6 s had none. Here every frame is decoded by default, a picture every two
+  seconds as the reference's BIF lays them out (1.9 s for that file, against 0.14 s).
+  `analysis.preview_thumbnails_key_frames_only` takes the first key frame of every two seconds
+  instead, filed at its own time in milliseconds (a BIF separation of 1): 55 pictures in
+  0.43 s for that file, each the key frame nearest a time rather than the one before it.
+- An item the caller does not administer, or that does not exist, answers `404`; a music or
+  photo library's `analyze` answers `501`, as its scan does. `thumbOffset` and `artOffset`,
+  which place the posters the reference generates, change nothing: none is generated here.
+
 ### Playing a file
 
 **Direct Play.** With `hasMDE=1&directPlay=1` the reference answers `decision="directplay"` for
@@ -1298,6 +1364,33 @@ search goes to a third party through Plex's service, under the account's token. 
 the reference's empty result after the same checks, a malformed language `400` rather than
 `500`: there is no subtitle provider here, and a fetch for the client would hand a third
 party what the server holds. The `PUT` has no route.
+
+### Subtitles translated by a language model
+
+The reference has nothing of the kind: this is ours alone, and nothing was measured. With
+`subtitles.translation.enabled` on, languages chosen (`subtitles.translation.languages`), a
+provider, a model and the provider's key (`subtitles.translation.api_key`, encrypted at rest),
+every file holding a complete text subtitle lists one more subtitle per chosen language that the
+subtitle is not already in (`core::translation`):
+
+- **The source** is a text subtitle inside the file (SubRip, ASS, WebVTT, `mov_text`, a
+  teletext page) or a sidecar, never pictures (PGS, DVD, DVB), never forced subtitles nor those
+  for the hearing impaired: of the rest, the one in the audio's original language, else English,
+  else the first.
+- **On a lookup** the track is a `Stream` like a sidecar — `key="/library/streams/{id}"`,
+  `codec="srt"`, no `index` nor `file` — whose `displayTitle` ends with `(AI)`: `Français
+  (AI)`, `Français (AI) (SRT Externe)`. Its id is derived from its file and its language
+  (from 2^48, below 2^53), no row holds it, and `/tree` leaves it out.
+- **`GET /library/streams/{id}.{srt,vtt,ass}`** answers `307` to the server's own
+  `/subtitles/{id}.{ext}?token=…`, the request's Plex token carried as `token`: the
+  translation is made the first time it is read, its lines sent batch after batch as the
+  provider answers, so that a player starts with the first minutes. Once whole it is kept beside
+  the file's extracted subtitles, `translations/{source}_ai_{language}.srt` under the file's
+  content hash (`KLAPZ_EXTRACTS_DIR`), never pruned, and read from there by every user. A run that fails
+  keeps nothing. Without a translation set up, `503`.
+- **`PUT /library/parts/{id}?subtitleStreamID=`** chooses it as any track; a conversion then
+  serves it beside the stream, or burns it in with `subtitles=burn`, which waits for the whole
+  translation.
 
 ### Play queues
 

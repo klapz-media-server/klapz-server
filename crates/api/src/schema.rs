@@ -49,6 +49,11 @@ pub struct ApiContext {
     pub scans: Arc<dyn klapz_core::scan::ScanControl>,
     /// What the server's owners tuned.
     pub settings: Arc<dyn klapz_core::settings::SettingsRepository>,
+    /// What secret settings are encrypted with, from `KLAPZ_SETTINGS_KEY`. `None` on a server
+    /// without one, which refuses a secret.
+    pub settings_cipher: Option<Arc<klapz_core::settings::SettingsCipher>>,
+    /// What translates subtitles. `None` on a server without one, which lists no model.
+    pub translator: Option<Arc<dyn klapz_core::translation::SubtitleTranslator>>,
     /// Source metadata: the images items show, and matching on demand. `None` on a server
     /// without it, whose items show no image.
     pub matching: Option<klapz_core::source_metadata::Matching>,
@@ -62,6 +67,20 @@ impl ApiContext {
             locks: &self.session_locks,
         }
     }
+
+    /// The paths of a library's roots, which bound where its files may be read.
+    pub(crate) async fn root_paths(
+        &self,
+        section: klapz_core::SectionId,
+    ) -> std::result::Result<Vec<String>, klapz_core::library::LibraryError> {
+        Ok(self
+            .library
+            .roots_for(&[section])
+            .await?
+            .into_iter()
+            .map(|root| root.path)
+            .collect())
+    }
 }
 
 /// Anything that can be refetched by its global identifier.
@@ -71,6 +90,11 @@ impl ApiContext {
 /// are", and a uniform rule costs only a routing arm per type.
 #[derive(Debug, Interface)]
 #[graphql(field(name = "id", ty = "ID", desc = "Globally unique, opaque identifier."))]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one node is built per `node(id:)` and resolved at once: boxing a variant would \
+              cost an allocation to save a copy"
+)]
 pub enum Node {
     /// Someone who can be given access to libraries.
     User(crate::access::UserObject),
@@ -115,6 +139,8 @@ pub enum Node {
     Chapter(crate::chapter::ChapterObject),
     /// A trailer, a deleted scene or a featurette that comes with an item.
     Extra(crate::extra::ExtraObject),
+    /// Work the server is doing on a file, in the background.
+    Activity(crate::activity::ActivityObject),
 }
 
 /// Default page size when the client requests neither end of a range.
@@ -248,6 +274,9 @@ impl Query {
                     .map(|session| {
                         Node::PlaybackSession(crate::playback::PlaybackSessionObject(session))
                     }))
+            }
+            crate::activity::ACTIVITY_TYPE => {
+                Ok(crate::activity::activity_node(context, global.key)?.map(Node::Activity))
             }
             crate::history::HISTORY_ENTRY_TYPE => Ok(crate::history::visible_entry(
                 context,
@@ -488,6 +517,23 @@ impl Query {
         last: Option<i32>,
     ) -> Result<crate::playback::PlaybackConnection> {
         crate::playback::sessions(context, status, after, before, first, last).await
+    }
+
+    /// What the server is doing to files in the background — reading their headers,
+    /// measuring their packets, extracting their subtitles, making their seeking thumbnails —
+    /// oldest first. A library's admins and the owners see those of its files; anyone else
+    /// sees none. Each is listed while its work runs, and gone once it ends.
+    async fn activities(
+        &self,
+        context: &Context<'_>,
+        #[graphql(desc = "Return activities after this cursor.")] after: Option<String>,
+        #[graphql(desc = "Return activities before this cursor.")] before: Option<String>,
+        #[graphql(desc = "Return at most this many activities from the start of the range.")]
+        first: Option<i32>,
+        #[graphql(desc = "Return at most this many activities from the end of the range.")]
+        last: Option<i32>,
+    ) -> Result<crate::activity::ActivityConnection> {
+        crate::activity::activities(context, after, before, first, last).await
     }
 
     /// What was watched, one entry per viewing: each playback that reached 90% of the
@@ -879,7 +925,8 @@ async fn load_file(context: &Context<'_>, id: PartId) -> Result<Option<File>> {
 }
 
 async fn load_track(context: &Context<'_>, id: StreamId) -> Result<Option<Track>> {
-    let Some(stream) = metadata(context)?.stream(id).await? else {
+    let api = context.data::<ApiContext>()?;
+    let Some(stream) = crate::translation::track(api, id).await? else {
         return Ok(None);
     };
     Ok(readable_file(context, stream.file_id)
@@ -920,6 +967,8 @@ pub fn build_schema(context: ApiContext) -> ApiSchema {
     let watch = Arc::clone(&context.watch);
     let playlists = Arc::clone(&context.playlists);
     let collections = Arc::clone(&context.collections);
+    let settings = Arc::clone(&context.settings);
+    let settings_cipher = context.settings_cipher.clone();
 
     let images = context.matching.as_ref().map(|matching| {
         loader(crate::artwork::ImagesLoader::new(Arc::clone(
@@ -965,7 +1014,11 @@ pub fn build_schema(context: ApiContext) -> ApiSchema {
         ))))
         .data(loader(VersionsLoader::new(Arc::clone(&metadata))))
         .data(loader(FilesLoader::new(Arc::clone(&metadata))))
-        .data(loader(StreamsLoader::new(Arc::clone(&metadata))))
+        .data(loader(StreamsLoader::new(
+            Arc::clone(&metadata),
+            settings,
+            settings_cipher,
+        )))
         .data(loader(crate::stated::SideStreamsLoader::new(Arc::clone(
             &metadata,
         ))))

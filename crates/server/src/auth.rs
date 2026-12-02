@@ -189,7 +189,16 @@ impl Access {
                 return Some(principal);
             }
         }
-        None
+        let token = credentials.subtitle_token?;
+        // Whichever surface handed the address out, its credential: cheapest first, plex.tv
+        // last.
+        if let Some(principal) = self.session_of(&token).await {
+            return Some(principal);
+        }
+        if let Some(principal) = self.jellyfin_token_of(&token).await {
+            return Some(principal);
+        }
+        self.plex_token_of(&token).await
     }
 }
 
@@ -200,6 +209,8 @@ struct Credentials {
     plex_token: Option<String>,
     bearer: Option<String>,
     cookie: Option<String>,
+    /// `token` in the query of a subtitle's address: a session, or a Plex or Jellyfin token.
+    subtitle_token: Option<String>,
 }
 
 impl Credentials {
@@ -208,6 +219,12 @@ impl Credentials {
             plex_token: token_from(request),
             bearer: bearer_token(request).map(str::to_owned),
             cookie: session_cookie(request).map(str::to_owned),
+            subtitle_token: request
+                .uri()
+                .path()
+                .starts_with("/subtitles/")
+                .then(|| query_value(request, "token"))
+                .flatten(),
         }
     }
 }
@@ -218,7 +235,7 @@ fn is_transcoder_callback(path: &str) -> bool {
     path.starts_with("/transcoder/")
 }
 
-/// A stream at an address of our own, which carries a secret of its own instead of a token.
+/// A stream at an address of its own, which carries a secret of its own instead of a token.
 fn is_native_stream(path: &str) -> bool {
     path.starts_with("/streams/")
 }
@@ -343,9 +360,13 @@ fn token_from(request: &Request) -> Option<String> {
         }
     }
 
+    query_value(request, TOKEN_KEY)
+}
+
+fn query_value(request: &Request, name: &str) -> Option<String> {
     let query = request.uri().query()?;
     form_urlencoded::parse(query.as_bytes())
-        .find(|(key, _)| key == TOKEN_KEY)
+        .find(|(key, _)| key == name)
         .map(|(_, value)| value.into_owned())
 }
 
@@ -474,6 +495,7 @@ mod tests {
             .route("/graphql", get(whoami))
             .route("/", get(whoami))
             .route("/streams/s1/0/header", get(whoami))
+            .route("/subtitles/{name}", get(whoami))
             .route("/video/:/transcode/universal/start.mpd", get(whoami))
             .layer(axum::middleware::from_fn_with_state(access, require_token));
         Fixture {
@@ -674,6 +696,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_subtitle_takes_a_session_or_a_plex_token_as_its_token() {
+        let fixture = fixture(true, true).await;
+        let session = fixture
+            .key
+            .issue(fixture.alice, klapz_core::now_epoch())
+            .unwrap();
+        for token in [session.as_str(), TOKEN] {
+            assert_eq!(
+                send(
+                    fixture.app.clone(),
+                    Request::builder().uri(format!("/subtitles/a.srt?token={token}"))
+                )
+                .await,
+                (StatusCode::OK, "alice".to_owned())
+            );
+        }
+        for uri in [
+            "/subtitles/a.srt".to_owned(),
+            "/subtitles/a.srt?token=nope".to_owned(),
+            // `token` is a credential on a subtitle's address and nowhere else.
+            format!("/library/sections?token={session}"),
+        ] {
+            assert_eq!(
+                send(fixture.app.clone(), Request::builder().uri(&uri))
+                    .await
+                    .0,
+                StatusCode::UNAUTHORIZED,
+                "{uri}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn the_session_of_an_inactive_user_or_an_altered_one_opens_nothing() {
         let fixture = fixture(false, true).await;
         let now = klapz_core::now_epoch();
@@ -792,6 +847,7 @@ mod tests {
             .route("/jellyfin/System/Info", get(whoami))
             .route("/jellyfin/System/Info/Public", get(whoami))
             .route("/library/sections", get(whoami))
+            .route("/subtitles/{name}", get(whoami))
             .layer(axum::middleware::from_fn_with_state(access, require_token));
         Fixture {
             app,
@@ -922,6 +978,19 @@ mod tests {
             send(
                 app,
                 Request::builder().uri(format!("/jellyfin/System/Info?ApiKey={DEVICE_TOKEN}"))
+            )
+            .await,
+            (StatusCode::OK, "alice".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_subtitle_takes_a_jellyfin_token_as_its_token() {
+        let app = jellyfin_fixture(true, true).await.app;
+        assert_eq!(
+            send(
+                app,
+                Request::builder().uri(format!("/subtitles/a.vtt?token={DEVICE_TOKEN}"))
             )
             .await,
             (StatusCode::OK, "alice".to_owned())

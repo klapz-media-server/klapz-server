@@ -13,7 +13,7 @@
 //! The queue is storage's, so it outlives the process: what a stopped server did not do is
 //! done when it starts again. A task turned off stays queued, and is done once turned on.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -25,8 +25,9 @@ use crate::ids::{PartId, SectionId};
 use crate::library::LibraryRepository;
 use crate::now_epoch;
 use crate::scan::{
-    AnalysisProgress, AnalyzeError, Extraction, MediaAnalyzer, MediaExtractor, MediaTask,
-    QueueFilter, QueuedFile, ScanError, ScanRepository, Stored, TaskSwitch,
+    Activity, ActivityId, AnalysisProgress, AnalyzeError, ContentHash, Extraction, MediaAnalyzer,
+    MediaExtractor, MediaTask, PreviewFrames, PreviewThumbnails, QueueFilter, QueuedFile,
+    ScanError, ScanRepository, Stored, TaskScope, TaskSwitch,
 };
 use crate::settings::{self, SettingsRepository};
 
@@ -72,6 +73,9 @@ struct State {
     paused: HashMap<SectionId, Option<String>>,
     /// Why no file can be read at all: the tools are missing.
     unavailable: Option<String>,
+    /// What is being done to a file now, the queue's tasks and a player's reads alike.
+    activities: BTreeMap<ActivityId, Activity>,
+    last_activity: i64,
 }
 
 #[derive(Debug)]
@@ -248,6 +252,29 @@ impl BackgroundAnalysis {
         })
     }
 
+    /// Queues `tasks` on the files of `scope` as asked for, taken before the rest and whatever
+    /// the settings say, and takes them at once: a library waiting for its next scan, after a
+    /// cancel or a file it could not open, is read again, and tools found missing are tried
+    /// again. How many files it covers.
+    ///
+    /// # Errors
+    ///
+    /// Storage's failure.
+    pub async fn request(&self, scope: TaskScope, tasks: &[MediaTask]) -> Result<u64, ScanError> {
+        let files = self
+            .shared
+            .store
+            .request_tasks(scope, tasks, now_epoch())
+            .await?;
+        {
+            let mut state = self.shared.lock();
+            state.paused.remove(&scope.section);
+            state.unavailable = None;
+        }
+        self.shared.wake.notify_one();
+        Ok(files)
+    }
+
     /// A setting changed: what it turned on is taken at once.
     pub(crate) fn settings_changed(&self) {
         self.shared.wake.notify_one();
@@ -283,6 +310,16 @@ impl BackgroundAnalysis {
 
     pub(crate) fn reads(&self, section: SectionId) -> bool {
         self.shared.lock().reads(section)
+    }
+
+    /// The seeking thumbnails kept for a content, when they were made.
+    pub(crate) async fn preview_thumbnails(&self, hash: &ContentHash) -> Option<PreviewThumbnails> {
+        self.shared.tools.extractor.preview_thumbnails(hash).await
+    }
+
+    /// What is being done to files now, oldest first.
+    pub(crate) fn activities(&self) -> Vec<Activity> {
+        self.shared.lock().activities.values().cloned().collect()
     }
 
     /// Why the library's files are not being read, when something is wrong.
@@ -356,6 +393,7 @@ impl Shared {
             }
         };
         let now = now_epoch();
+        let _activity = self.begin(file, now);
         let analyzer = &self.tools.analyzer;
         let stored = match file.task {
             MediaTask::Headers => {
@@ -391,6 +429,42 @@ impl Shared {
         Ok(Outcome::Done)
     }
 
+    async fn preview_frames(
+        &self,
+        section: SectionId,
+    ) -> Result<PreviewFrames, settings::SettingsError> {
+        let switches = settings::switches(
+            self.tools.settings.as_ref(),
+            &[&settings::PREVIEW_THUMBNAILS_KEY_FRAMES_ONLY],
+        )
+        .await?;
+        Ok(
+            if switches.first().is_some_and(|switch| switch.is_on(section)) {
+                PreviewFrames::KeyFrames
+            } else {
+                PreviewFrames::Every
+            },
+        )
+    }
+
+    /// Lists the task as under way until the guard is dropped, however the work ends.
+    fn begin(&self, file: &QueuedFile, now: i64) -> Running<'_> {
+        let mut state = self.lock();
+        state.last_activity += 1;
+        let id = ActivityId::new(state.last_activity);
+        state.activities.insert(
+            id,
+            Activity {
+                id,
+                task: file.task,
+                section: file.section,
+                part: file.part,
+                started_at: now,
+            },
+        );
+        Running { shared: self, id }
+    }
+
     /// Makes the task's files, unless they are kept already. A failure that is the file's
     /// alone ends the task, as a measurement that cannot finish does.
     async fn extract(&self, file: &QueuedFile, location: &FileLocation) -> Outcome {
@@ -407,7 +481,16 @@ impl Shared {
         let extracted = if file.task == MediaTask::Subtitles {
             extractor.extract_subtitles(location, hash).await
         } else {
-            extractor.generate_preview_thumbnails(location, hash).await
+            let frames = match self.preview_frames(file.section).await {
+                Ok(frames) => frames,
+                Err(error) => {
+                    tracing::error!(%error, "cannot read the thumbnail settings");
+                    return Outcome::Left;
+                }
+            };
+            extractor
+                .generate_preview_thumbnails(location, hash, frames)
+                .await
         };
         match extracted {
             Ok(extraction) => {
@@ -535,6 +618,17 @@ impl Drop for Done {
     }
 }
 
+struct Running<'a> {
+    shared: &'a Shared,
+    id: ActivityId,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.shared.lock().activities.remove(&self.id);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -563,6 +657,8 @@ mod tests {
         measured: Mutex<Vec<(PartId, bool)>>,
         finished: Mutex<Vec<(PartId, MediaTask)>>,
         changes: Mutex<Vec<SectionId>>,
+        /// The tasks someone asked for.
+        requested: Mutex<HashSet<(PartId, MediaTask)>>,
     }
 
     impl Queue {
@@ -655,6 +751,44 @@ mod tests {
             Ok(())
         }
 
+        /// An item is the file of the same number, a library every file it has a task on.
+        async fn request_tasks(
+            &self,
+            scope: TaskScope,
+            tasks: &[MediaTask],
+            _now: i64,
+        ) -> Result<u64, ScanError> {
+            let mut queue = self.tasks.lock().unwrap();
+            let mut files: Vec<QueuedFile> = queue
+                .iter()
+                .filter(|queued| queued.section == scope.section)
+                .filter(|queued| {
+                    scope
+                        .item
+                        .is_none_or(|item| item.get() == queued.part.get())
+                })
+                .cloned()
+                .collect();
+            let mut parts = HashSet::new();
+            files.retain(|file| parts.insert(file.part));
+            let mut requested = self.requested.lock().unwrap();
+            for file in &files {
+                for task in tasks {
+                    requested.insert((file.part, *task));
+                    if !queue
+                        .iter()
+                        .any(|queued| queued.part == file.part && queued.task == *task)
+                    {
+                        queue.push(QueuedFile {
+                            task: *task,
+                            ..file.clone()
+                        });
+                    }
+                }
+            }
+            Ok(files.len() as u64)
+        }
+
         async fn remove_parts(&self, _parts: &[PartId]) -> Result<(), ScanError> {
             Ok(())
         }
@@ -673,6 +807,7 @@ mod tests {
             limit: usize,
             filter: &QueueFilter,
         ) -> Result<Vec<QueuedFile>, ScanError> {
+            let requested = self.requested.lock().unwrap();
             let mut tasks: Vec<QueuedFile> = self
                 .tasks
                 .lock()
@@ -687,15 +822,21 @@ mod tests {
                 .filter(|queued| !filter.busy.contains(&queued.part))
                 .filter(|queued| !filter.held.contains(&queued.section))
                 .filter(|queued| {
-                    filter
-                        .switches
-                        .iter()
-                        .filter(|switch| switch.task == queued.task)
-                        .all(|switch| switch.switch.is_on(queued.section))
+                    requested.contains(&(queued.part, queued.task))
+                        || filter
+                            .switches
+                            .iter()
+                            .filter(|switch| switch.task == queued.task)
+                            .all(|switch| switch.switch.is_on(queued.section))
                 })
                 .cloned()
                 .collect();
-            tasks.sort_by_key(|queued| queued.task);
+            tasks.sort_by_key(|queued| {
+                (
+                    queued.task,
+                    !requested.contains(&(queued.part, queued.task)),
+                )
+            });
             let mut parts = HashSet::new();
             tasks.retain(|queued| parts.insert(queued.part));
             tasks.truncate(limit);
@@ -917,13 +1058,22 @@ mod tests {
             Ok(Extraction::Written)
         }
 
+        async fn preview_thumbnails(&self, _hash: &ContentHash) -> Option<PreviewThumbnails> {
+            None
+        }
+
         async fn generate_preview_thumbnails(
             &self,
             file: &FileLocation,
             hash: &ContentHash,
+            frames: PreviewFrames,
         ) -> Result<Extraction, AnalyzeError> {
             assert_eq!(hash.as_str(), HASH);
-            self.read(file, "thumbnails").await?;
+            let step = match frames {
+                PreviewFrames::Every => "thumbnails",
+                PreviewFrames::KeyFrames => "key frame thumbnails",
+            };
+            self.read(file, step).await?;
             Ok(Extraction::Written)
         }
     }
@@ -1042,7 +1192,7 @@ mod tests {
                 value: Some(limit.to_string()),
             })
             .collect();
-        settings::update_settings(settings.as_ref(), &updates, UserId::new(1), 0)
+        settings::update_settings(settings.as_ref(), None, &updates, UserId::new(1), 0)
             .await
             .unwrap()
             .unwrap();
@@ -1108,6 +1258,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn thumbnails_come_from_key_frames_where_a_library_says_so() {
+        let queue = Arc::new(Queue::with(&[(1, FILMS), (2, SERIES)]));
+        let reader = Arc::new(Reader {
+            hash: Some(HASH),
+            ..Reader::default()
+        });
+        let settings = Arc::new(InMemorySettings::default());
+        settings::update_library_settings(
+            settings.as_ref(),
+            SERIES,
+            &[turn(settings::PREVIEW_THUMBNAILS_KEY_FRAMES_ONLY.key, true)],
+            UserId::new(1),
+            1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let analysis = analysis_with(&queue, &reader, &settings);
+
+        analysis.analyze_library(FILMS).await.unwrap();
+        analysis.analyze_library(SERIES).await.unwrap();
+        assert_eq!(reader.count("thumbnails"), 1, "every frame, by default");
+        assert_eq!(reader.count("key frame thumbnails"), 1);
+    }
+
+    #[tokio::test]
     async fn a_task_turned_off_stays_queued_and_is_done_once_turned_on() {
         let queue = Arc::new(Queue::with(&[(1, FILMS), (2, SERIES)]));
         let reader = Arc::new(Reader {
@@ -1119,6 +1295,7 @@ mod tests {
         // Off for the server, on again for the series; thumbnails off for the films alone.
         settings::update_settings(
             settings.as_ref(),
+            None,
             &[turn(settings::DEEP_ANALYSIS.key, false)],
             owner,
             1,
@@ -1166,6 +1343,7 @@ mod tests {
 
         settings::update_settings(
             settings.as_ref(),
+            None,
             &[turn(settings::DEEP_ANALYSIS.key, true)],
             owner,
             2,
@@ -1179,6 +1357,76 @@ mod tests {
             *queue.measured.lock().unwrap(),
             [(PartId::new(2), true), (PartId::new(1), true)]
         );
+    }
+
+    #[tokio::test]
+    async fn a_task_asked_for_is_done_first_whatever_its_setting_and_a_pause() {
+        let queue = Arc::new(Queue::with(&[(1, FILMS), (2, FILMS), (3, FILMS)]));
+        let reader = Arc::new(Reader {
+            hash: Some(HASH),
+            ..Reader::default()
+        });
+        let settings = Arc::new(InMemorySettings::default());
+        settings::update_settings(
+            settings.as_ref(),
+            None,
+            &[
+                turn(settings::DEEP_ANALYSIS.key, false),
+                turn(settings::SUBTITLE_EXTRACTION.key, false),
+                turn(settings::PREVIEW_THUMBNAILS.key, false),
+            ],
+            UserId::new(1),
+            1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let analysis = analysis_with(&queue, &reader, &settings);
+        analysis.analyze_library(FILMS).await.unwrap();
+        assert_eq!(
+            queue.left(3),
+            [
+                MediaTask::Packets,
+                MediaTask::Subtitles,
+                MediaTask::PreviewThumbnails
+            ]
+        );
+
+        // Cancelled, the library waits for its next scan; a request reads it again.
+        analysis.pause(FILMS);
+        let asked = TaskScope {
+            section: FILMS,
+            item: Some(RatingKey::new(3)),
+        };
+        assert_eq!(
+            analysis
+                .request(asked, &[MediaTask::PreviewThumbnails])
+                .await
+                .unwrap(),
+            1
+        );
+        analysis.analyze_library(FILMS).await.unwrap();
+        assert_eq!(
+            reader.reads.lock().unwrap().last().cloned(),
+            Some(("/media/3.mkv".to_owned(), "thumbnails"))
+        );
+        assert_eq!(queue.left(3), [MediaTask::Packets, MediaTask::Subtitles]);
+        assert_eq!(queue.left(1).len(), 3, "what nobody asked for stays off");
+
+        // Asked for the whole library, the headers are read again before anything else.
+        let library = TaskScope {
+            section: FILMS,
+            item: None,
+        };
+        assert_eq!(
+            analysis
+                .request(library, &[MediaTask::Headers])
+                .await
+                .unwrap(),
+            3
+        );
+        analysis.analyze_library(FILMS).await.unwrap();
+        assert_eq!(reader.count("headers"), 6);
     }
 
     #[tokio::test]
@@ -1211,6 +1459,7 @@ mod tests {
         let owner = UserId::new(1);
         settings::update_settings(
             settings.as_ref(),
+            None,
             &[turn(settings::SUBTITLE_EXTRACTION.key, false)],
             owner,
             1,
@@ -1225,6 +1474,7 @@ mod tests {
 
         settings::update_settings(
             settings.as_ref(),
+            None,
             &[turn(settings::SUBTITLE_EXTRACTION.key, true)],
             owner,
             2,
@@ -1275,6 +1525,7 @@ mod tests {
         // Lowered while they run: those under way end, and no more start.
         settings::update_settings(
             analysis.shared.tools.settings.as_ref(),
+            None,
             &[SettingUpdate {
                 key: settings::SUBTITLE_EXTRACTION_CONCURRENCY.key.to_owned(),
                 value: Some("1".to_owned()),
@@ -1295,6 +1546,50 @@ mod tests {
             settle().await;
         }
         assert!(queue.tasks.lock().unwrap().is_empty());
+        worker.abort();
+    }
+
+    #[tokio::test]
+    async fn a_task_is_an_activity_while_it_runs_and_no_longer() {
+        let queue = Arc::new(Queue::with(&[(1, FILMS), (2, SERIES)]));
+        let gate = Arc::new(Notify::new());
+        let reader = Arc::new(Reader {
+            gate: Some(Arc::clone(&gate)),
+            ..Reader::default()
+        });
+        let analysis = one_at_a_time(&queue, &reader).await;
+        let worker = analysis.spawn();
+        settle().await;
+        let first = analysis.activities();
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            (first[0].task, first[0].section, first[0].part),
+            (MediaTask::Headers, FILMS, PartId::new(1))
+        );
+
+        // The first file's headers stored, its packets are measured beside the second's
+        // headers, oldest first.
+        gate.notify_waiters();
+        settle().await;
+        let second: Vec<(MediaTask, PartId)> = analysis
+            .activities()
+            .iter()
+            .map(|activity| (activity.task, activity.part))
+            .collect();
+        assert_eq!(
+            second,
+            [
+                (MediaTask::Headers, PartId::new(2)),
+                (MediaTask::Packets, PartId::new(1)),
+            ]
+        );
+        assert!(analysis.activities()[0].id > first[0].id);
+
+        // Aborted, as a cancelled scan's reads are: what ran is listed no longer.
+        assert!(analysis.pause(SERIES));
+        assert!(analysis.pause(FILMS));
+        settle().await;
+        assert!(analysis.activities().is_empty());
         worker.abort();
     }
 

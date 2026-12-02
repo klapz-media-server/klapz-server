@@ -740,6 +740,15 @@ pub(super) mod tests {
             Ok(())
         }
 
+        async fn request_tasks(
+            &self,
+            _scope: crate::scan::TaskScope,
+            _tasks: &[MediaTask],
+            _now: i64,
+        ) -> Result<u64, ScanError> {
+            Ok(0)
+        }
+
         async fn queued_files(
             &self,
             _limit: usize,

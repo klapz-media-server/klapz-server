@@ -20,13 +20,16 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdout, Command};
 
 pub use artwork::{artwork, chapter_thumbs};
-pub use bif::preview_index;
+pub use bif::{preview_index, PreviewFrames, PreviewIndex};
 pub use fingerprint::fingerprint;
 pub use frames::frame_signals;
 pub use identity::identify;
 pub use loudness::loudness;
 pub use probe::{analysis_from_ffprobe, measure, probe};
-pub use subtitles::{extract_subtitle, extract_subtitles};
+pub use subtitles::{
+    decode_teletext, extract_subtitle, extract_subtitles, extract_subtitles_as, is_image,
+    is_teletext, is_text, StreamCopy, SubtitleFormat, SubtitleTarget, SubtitleTrack,
+};
 
 use crate::report;
 
@@ -36,6 +39,8 @@ pub struct Tools {
     pub ffmpeg: PathBuf,
     /// A separate ffprobe. Without one, ffmpeg-plex's own runs as `ffmpeg -probe`.
     pub ffprobe: Option<PathBuf>,
+    /// Where Plex's separately distributed codecs are, which Plex's own build needs.
+    pub codecs: Option<PathBuf>,
 }
 
 impl Tools {
@@ -44,6 +49,7 @@ impl Tools {
         Self {
             ffmpeg: crate::transcoder::binary(),
             ffprobe: std::env::var_os("KLAPZ_FFPROBE").map(PathBuf::from),
+            codecs: std::env::var_os("KLAPZ_TRANSCODER_CODECS").map(PathBuf::from),
         }
     }
 
@@ -265,6 +271,39 @@ fn produced(
 }
 
 /// Seconds as ffmpeg reads them, to the millisecond.
+/// A file's main picture: its first video track that is not a cover, the one `0:V:0` names.
+#[derive(Debug)]
+struct Picture {
+    index: u32,
+    codec: Option<String>,
+}
+
+impl Picture {
+    /// `None` for a file without one.
+    async fn of(tools: &Tools, path: &Path) -> Result<Option<Self>, ScanError> {
+        Ok(probe::tracks(tools, path)
+            .await?
+            .into_iter()
+            .find(|track| {
+                track.kind == report::TrackKind::Video && !track.disposition.attached_picture
+            })
+            .map(|track| Self {
+                index: track.index,
+                codec: track.codec,
+            }))
+    }
+
+    /// The input options naming the decoder to read it with, to go before `-i`. ffmpeg's own
+    /// AV1 decoder only drives hardware, and fails on every frame without it; the transcoder
+    /// names libdav1d for the same reason. Other codecs are left to ffmpeg.
+    fn decoder(&self) -> Vec<String> {
+        match self.codec.as_deref() {
+            Some("av1") => vec![format!("-codec:{}", self.index), "libdav1d".to_owned()],
+            _ => Vec::new(),
+        }
+    }
+}
+
 fn seconds(ms: u64) -> String {
     format!("{}.{:03}", ms / 1000, ms % 1000)
 }
@@ -291,5 +330,21 @@ mod tests {
         );
         assert!(corrupt.is_media_fault());
         assert!(!corrupt.is_tool_fault());
+    }
+
+    #[test]
+    fn av1_is_read_with_dav1d_on_its_own_track_and_the_rest_left_to_ffmpeg() {
+        let picture = |codec: &str| Picture {
+            index: 2,
+            codec: Some(codec.to_owned()),
+        };
+        assert_eq!(picture("av1").decoder(), ["-codec:2", "libdav1d"]);
+        assert!(picture("h264").decoder().is_empty());
+        assert!(Picture {
+            index: 0,
+            codec: None
+        }
+        .decoder()
+        .is_empty());
     }
 }

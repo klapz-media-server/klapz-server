@@ -55,6 +55,8 @@ fn schema() -> ApiSchema {
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     })
@@ -94,6 +96,8 @@ fn searchable() -> ApiSchema {
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     })
@@ -565,6 +569,8 @@ fn series_with_episodes() -> ApiSchema {
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     })
@@ -1214,6 +1220,8 @@ fn watchable() -> ApiSchema {
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     })
@@ -1426,6 +1434,7 @@ fn track(
     codec: &str,
 ) -> klapz_core::MediaStream {
     klapz_core::MediaStream {
+        translation: None,
         id: klapz_core::StreamId::new(id),
         file_id: klapz_core::PartId::new(910),
         kind,
@@ -1543,6 +1552,8 @@ fn serving_with(
         streams: engine,
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans,
         matching: None,
     })
@@ -1564,6 +1575,171 @@ fn unread_soul(
         ),
         scans,
     )
+}
+
+/// A user reading Soul's library, or administering it.
+fn films_user(role: klapz_core::access::LibraryRole, query: &str) -> async_graphql::Request {
+    use klapz_core::access::LibraryAccess;
+    use klapz_core::{Principal, UserId};
+    async_graphql::Request::new(query).data(Principal {
+        name: "user".to_owned(),
+        role: klapz_core::ServerRole::User,
+        libraries: LibraryAccess::Only(std::iter::once((SectionId::new(4), role)).collect()),
+        user: UserId::new(5),
+        server_identifier: None,
+    })
+}
+
+#[tokio::test]
+async fn work_on_a_file_is_listed_to_its_librarys_admins_while_it_runs() {
+    use klapz_core::access::LibraryRole;
+    use klapz_core::scan::{Activity, ActivityId, MediaTask};
+    let scans = Arc::new(klapz_core::testing::RecordedScans::default());
+    *scans.activities.lock().unwrap() = [
+        (3, MediaTask::Headers),
+        (7, MediaTask::Subtitles),
+        (8, MediaTask::PreviewThumbnails),
+    ]
+    .map(|(id, task)| Activity {
+        id: ActivityId::new(id),
+        task,
+        section: SectionId::new(4),
+        part: klapz_core::PartId::new(910),
+        started_at: 1_800_000_000,
+    })
+    .to_vec();
+    let schema = unread_soul(Arc::default(), scans);
+    let query = r"{ activities(first: 2) {
+        edges { node { kind startedAt library { title } file { filename } item { title } } }
+        pageInfo { hasNextPage endCursor }
+    } }";
+
+    let response = schema.execute(films_user(LibraryRole::Admin, query)).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = serde_json::to_value(response.data).unwrap();
+    let node = |kind: &str| {
+        serde_json::json!({ "node": {
+            "kind": kind,
+            "startedAt": "2027-01-15T08:00:00Z",
+            "library": { "title": "Films" },
+            "file": { "filename": "Soul.mkv" },
+            "item": { "title": "Soul" },
+        } })
+    };
+    assert_eq!(
+        data["activities"]["edges"],
+        serde_json::json!([node("MEDIA_ANALYSIS"), node("SUBTITLE_EXTRACTION")])
+    );
+    assert_eq!(data["activities"]["pageInfo"]["hasNextPage"], true);
+
+    let cursor = data["activities"]["pageInfo"]["endCursor"]
+        .as_str()
+        .unwrap();
+    let rest = schema
+        .execute(films_user(
+            LibraryRole::Admin,
+            &format!(r#"{{ activities(after: "{cursor}") {{ edges {{ node {{ id kind }} }} }} }}"#),
+        ))
+        .await;
+    let rest = serde_json::to_value(rest.data).unwrap();
+    let last = &rest["activities"]["edges"][0]["node"];
+    assert_eq!(last["kind"], "PREVIEW_THUMBNAILS");
+    assert_eq!(last["id"], GlobalId::encode("Activity", 8));
+
+    let refetch = format!(
+        r#"{{ node(id: "{}") {{ ... on Activity {{ kind }} }} }}"#,
+        GlobalId::encode("Activity", 8)
+    );
+    let refetched = schema
+        .execute(films_user(LibraryRole::Admin, &refetch))
+        .await;
+    assert_eq!(
+        serde_json::to_value(refetched.data).unwrap()["node"]["kind"],
+        "PREVIEW_THUMBNAILS"
+    );
+
+    // A reader of the library is not told what the server does with its files.
+    for query in [query, refetch.as_str()] {
+        let response = schema.execute(films_user(LibraryRole::Viewer, query)).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = serde_json::to_value(response.data).unwrap();
+        assert!(
+            data.get("node").is_some_and(Value::is_null)
+                || data["activities"]["edges"] == serde_json::json!([]),
+            "{data}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn work_is_queued_on_an_items_files_by_its_librarys_admins() {
+    use klapz_core::access::LibraryRole;
+    use klapz_core::scan::{MediaTask, TaskScope};
+    let scans = Arc::new(klapz_core::testing::RecordedScans::default());
+    let schema = unread_soul(Arc::default(), Arc::clone(&scans));
+    let run = format!(
+        r#"mutation {{ runMediaTasks(input: {{ targetId: "{}", kinds: [DEEP_ANALYSIS] }}) {{
+            queuedFileCount userErrors {{ code }}
+        }} }}"#,
+        GlobalId::encode("Item", 577_986)
+    );
+    let refused = schema.execute(films_user(LibraryRole::Viewer, &run)).await;
+    assert_eq!(
+        serde_json::to_value(refused.data).unwrap()["runMediaTasks"]["userErrors"][0]["code"],
+        "TARGET_NOT_FOUND"
+    );
+    let queued = schema.execute(films_user(LibraryRole::Admin, &run)).await;
+    assert!(queued.errors.is_empty(), "{:?}", queued.errors);
+    assert_eq!(
+        *scans.requested.lock().unwrap(),
+        [(
+            TaskScope {
+                section: SectionId::new(4),
+                item: Some(RatingKey::new(577_986)),
+            },
+            vec![MediaTask::Packets],
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_file_names_its_seeking_thumbnails_once_they_are_made() {
+    const HASH: &str = "c5b0fb2bb2e3e561c5b2b74baa00c9fc662c5967";
+    let scans = Arc::new(klapz_core::testing::RecordedScans::default());
+    let (version, mut file, tracks) = soul_media();
+    file.content_hash = Some(HASH.to_owned());
+    let schema =
+        serving_with(
+            Arc::default(),
+            InMemoryMetadata::new(vec![item(577_986, 4, ItemKind::Movie, "Soul", None)])
+                .with_media(vec![version], vec![file], tracks),
+            Arc::clone(&scans),
+        );
+    let query = format!(
+        r#"{{ node(id: "{}") {{ ... on MediaFile {{ previewThumbnails {{ url intervalMs count }} }} }} }}"#,
+        GlobalId::encode("MediaFile", 910)
+    );
+    let thumbnails = || {
+        let (schema, request) = (&schema, as_owner(query.clone()));
+        async move {
+            let response = schema.execute(request).await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            serde_json::to_value(response.data).unwrap()["node"]["previewThumbnails"].clone()
+        }
+    };
+    assert_eq!(thumbnails().await, Value::Null, "not made yet");
+
+    scans.previews.lock().unwrap().insert(
+        HASH.to_owned(),
+        klapz_core::scan::PreviewThumbnails {
+            picture_count: 73,
+            interval_ms: 2_000,
+        },
+    );
+    assert_eq!(
+        thumbnails().await,
+        serde_json::json!({ "url": format!("/previews/{HASH}"), "intervalMs": 2_000, "count": 73 })
+    );
 }
 
 #[tokio::test]
@@ -2226,6 +2402,8 @@ fn editable() -> ApiSchema {
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     })
@@ -2934,6 +3112,8 @@ fn filmography() -> ApiSchema {
         collections: std::sync::Arc::new(klapz_core::testing::InMemoryCollections::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     })
@@ -3073,6 +3253,8 @@ fn markable() -> ApiSchema {
         collections: std::sync::Arc::new(klapz_core::testing::InMemoryCollections::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     })

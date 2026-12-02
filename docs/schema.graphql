@@ -94,6 +94,86 @@ type AccountUserError {
 	code: AccountErrorCode!
 }
 
+type Activity implements Node {
+	"""
+	Globally unique, opaque identifier. It names this run of the work alone: the same work
+	done again is another activity.
+	"""
+	id: ID!
+	"""
+	What is being done.
+	"""
+	kind: ActivityKind!
+	"""
+	The library of the file.
+	"""
+	library: Library
+	"""
+	The file worked on. Null once it is gone from the library.
+	"""
+	file: MediaFile
+	"""
+	The film or episode the file is a version of. Null once it is gone from the library.
+	"""
+	item: Item
+	"""
+	When the work started.
+	"""
+	startedAt: DateTime!
+}
+
+type ActivityConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [ActivityEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [Activity!]!
+}
+
+"""
+An edge in a connection.
+"""
+type ActivityEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: Activity!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+What an activity does to its file.
+"""
+enum ActivityKind {
+	"""
+	Reading the file's headers: its tracks, codecs, declared durations and chapters. Every
+	file a scan finds, and a file a player is about to play.
+	"""
+	MEDIA_ANALYSIS
+	"""
+	Measuring rates and duration over every packet of the file, which reads it whole.
+	"""
+	DEEP_ANALYSIS
+	"""
+	Extracting the file's embedded subtitle tracks to files of their own.
+	"""
+	SUBTITLE_EXTRACTION
+	"""
+	Making the thumbnails a player shows while seeking (a BIF).
+	"""
+	PREVIEW_THUMBNAILS
+}
+
 """
 A marker to add to an item.
 """
@@ -7343,6 +7423,11 @@ type MediaFile implements Node {
 	"""
 	openSubtitlesHash: String
 	"""
+	The thumbnails a player shows while seeking, once the analysis made them (the
+	`PREVIEW_THUMBNAILS` activity). Null until then, and for a file without video.
+	"""
+	previewThumbnails: PreviewThumbnails
+	"""
 	Whether the file embeds a cover image.
 	"""
 	hasThumbnail: Boolean!
@@ -7458,9 +7543,17 @@ type MediaStream implements Node {
 	"""
 	isForced: Boolean!
 	"""
-	Whether the track lives in a separate file next to the media rather than inside it.
+	Whether the track lives in a separate file rather than inside the media: a sidecar next
+	to it, or a translation.
 	"""
 	isExternal: Boolean!
+	"""
+	Set on a subtitle a language model translates from another of the file's: offered in
+	every language an owner allows (`subtitles.translation.*` settings), made the first time
+	it is read, kept from then on. Read it at `/subtitles/{id}.{srt|vtt|ass}?token=…`, as any
+	subtitle, or name it to `startStream`.
+	"""
+	translation: SubtitleTranslation
 	"""
 	The file a subtitle kept apart from its media lives in, and its text. Null for a track
 	inside the media.
@@ -8454,6 +8547,19 @@ type Mutation {
 		"""
 		input: UpdateLibrarySettingsInput!
 	): UpdateLibrarySettingsPayload!
+	"""
+	Queues work on the files of a library, a film, an episode, a season or a series —
+	their headers read again, their packets measured, their subtitles extracted, their
+	seeking thumbnails made — ahead of the rest of the queue and whatever the settings
+	that turn that work on say. Each file's work is an `activities` entry while it runs.
+	For the library's admins and the owners.
+	"""
+	runMediaTasks(
+		"""
+		What to work on, and what to do.
+		"""
+		input: RunMediaTasksInput!
+	): RunMediaTasksPayload!
 	"""
 	Asks for the intros or credits of a film, an episode, a season or a series to be
 	found again, in the background: what failed is tried again, and with `force` what was
@@ -9863,6 +9969,25 @@ type PlaylistUserError {
 	code: PlaylistErrorCode!
 }
 
+type PreviewThumbnails {
+	"""
+	Where they are served: `{url}/{milliseconds}` answers the JPEG shown nearest that time
+	in the file, at most 320×240. Every copy of a file shares them, and an address never
+	changes what it answers, so a client may cache one for good.
+	"""
+	url: String!
+	"""
+	How far apart they are meant to be, in milliseconds: no finer step finds another
+	picture. Drawn from key frames only (`analysis.preview_thumbnails_key_frames_only`),
+	each is at its key frame's time, closer or further apart where those are.
+	"""
+	intervalMs: Int!
+	"""
+	How many there are. A time past the last answers the last.
+	"""
+	count: Int!
+}
+
 type Query {
 	"""
 	Refetches any object by its global identifier.
@@ -10154,6 +10279,30 @@ type Query {
 		"""
 		last: Int
 	): PlaybackSessionConnection!
+	"""
+	What the server is doing to files in the background — reading their headers,
+	measuring their packets, extracting their subtitles, making their seeking thumbnails —
+	oldest first. A library's admins and the owners see those of its files; anyone else
+	sees none. Each is listed while its work runs, and gone once it ends.
+	"""
+	activities(
+		"""
+		Return activities after this cursor.
+		"""
+		after: String,
+		"""
+		Return activities before this cursor.
+		"""
+		before: String,
+		"""
+		Return at most this many activities from the start of the range.
+		"""
+		first: Int,
+		"""
+		Return at most this many activities from the end of the range.
+		"""
+		last: Int
+	): ActivityConnection!
 	"""
 	What was watched, one entry per viewing: each playback that reached 90% of the
 	runtime, and each film or episode marked watched. A position kept is no viewing, and
@@ -10885,6 +11034,80 @@ type Root implements Node {
 }
 
 """
+Why `runMediaTasks` was refused.
+"""
+enum RunMediaTasksErrorCode {
+	"""
+	No library or item the caller administers has this id.
+	"""
+	TARGET_NOT_FOUND
+	"""
+	The library is of a kind whose files this server does not read: music, photos.
+	"""
+	UNSUPPORTED_KIND
+}
+
+"""
+Work to do on files, now rather than when the queue comes to it.
+"""
+input RunMediaTasksInput {
+	"""
+	Echoed back in the payload, for the client to match the two.
+	"""
+	clientMutationId: String
+	"""
+	A library, as returned in `Library.id`, for every file of it; or a film, an episode, a
+	season or a series, as returned in its `id`, for its files or those of its episodes.
+	The caller must be an admin of the library or an owner.
+	"""
+	targetId: ID!
+	"""
+	What to do to each file; `MEDIA_ANALYSIS` when absent. Reading a file's headers again
+	queues what they call for, as a scan does: its packets, subtitles and thumbnails, where
+	the library's settings turn them on.
+	"""
+	kinds: [ActivityKind!]
+}
+
+"""
+What `runMediaTasks` did.
+"""
+type RunMediaTasksPayload {
+	"""
+	As given in the input.
+	"""
+	clientMutationId: String
+	"""
+	How many files the work was queued on. Each becomes an activity when its turn comes,
+	before any work of its kind nobody asked for, whether or not the library's settings
+	turn that kind on. What is already extracted for a file's content is not made again.
+	"""
+	queuedFileCount: Int!
+	"""
+	Why the request was refused. Empty on success.
+	"""
+	userErrors: [RunMediaTasksUserError!]!
+}
+
+"""
+A request `runMediaTasks` refused, and where in the input the reason lies.
+"""
+type RunMediaTasksUserError {
+	"""
+	The path to the input field at fault.
+	"""
+	field: [String!]!
+	"""
+	What went wrong, for a person to read.
+	"""
+	message: String!
+	"""
+	What went wrong, for a program to branch on.
+	"""
+	code: RunMediaTasksErrorCode!
+}
+
+"""
 Whether a picture is drawn whole or in alternating fields.
 """
 enum Scan {
@@ -11335,6 +11558,17 @@ type Server implements Node {
 		"""
 		first: Int
 	): ServerSettingConnection!
+	"""
+	The models a provider of subtitle translation offers, as its API lists them, for an
+	owner choosing `subtitles.translation.model`: asked with the key and address set when it
+	is the provider set. For the server's owners only.
+	"""
+	subtitleTranslationModels(
+		"""
+		One of `subtitles.translation.provider`'s choices: `openai`.
+		"""
+		provider: String!
+	): [String!]!
 }
 
 """
@@ -11387,7 +11621,8 @@ type ServerSetting {
 	perLibrary: Boolean!
 	"""
 	The value in force, in its canonical form: a choice as listed, a number in decimal,
-	`true` or `false`; empty for none where the kind allows it.
+	`true` or `false`, languages each once in the order of `choices`; empty for none where
+	the kind allows it. Always empty for a `SECRET`.
 	"""
 	value: String!
 	"""
@@ -11396,13 +11631,19 @@ type ServerSetting {
 	defaultValue: String!
 	"""
 	Whether no owner chose a value, the default being in force. A value an owner chose is
-	kept even when it equals the default.
+	kept even when it equals the default. A `SECRET` the server can no longer decrypt, its
+	`KLAPZ_SETTINGS_KEY` changed since, counts as none.
 	"""
 	isDefault: Boolean!
 	"""
-	The words a `CHOICE` takes, in the order the server lists them. Null for another kind.
+	The words a `CHOICE` takes, in the order the server lists them; the language codes a
+	`LANGUAGES` takes. Null for another kind.
 	"""
 	choices: [String!]
+	"""
+	The most characters a `TEXT` takes. Null for another kind.
+	"""
+	maxLength: Int
 	"""
 	The least value an `INTEGER` takes. Null for another kind.
 	"""
@@ -11420,7 +11661,8 @@ type ServerSetting {
 	"""
 	decimalMaximum: Float
 	"""
-	Whether it takes the empty value, for none: an `ADDRESS` always, an `INTEGER` such as
+	Whether it takes the empty value, for none: an `ADDRESS`, `LANGUAGES`, `TEXT` and
+	`SECRET` always (an empty secret is forgotten), an `INTEGER` such as
 	`transcoder.h264.crf` when declared so, and some `DECIMAL`s.
 	"""
 	optional: Boolean!
@@ -11498,6 +11740,10 @@ enum ServerSettingErrorCode {
 	No library has this id.
 	"""
 	LIBRARY_NOT_FOUND
+	"""
+	A `SECRET` was given, and the server has no `KLAPZ_SETTINGS_KEY` to encrypt it with.
+	"""
+	NO_SETTINGS_KEY
 }
 
 """
@@ -11542,6 +11788,20 @@ enum ServerSettingKind {
 	after; in lower case. Empty for none.
 	"""
 	ADDRESS
+	"""
+	ISO 639-1 codes of languages subtitles are translated into, among `choices`, separated
+	by commas: `fr,es`, each once, in the order `choices` lists them. Empty for none.
+	"""
+	LANGUAGES
+	"""
+	Free text on one line, `maxLength` characters at most. Empty for none.
+	"""
+	TEXT
+	"""
+	Text on one line that is written and never read back: encrypted at rest, its `value`
+	always empty, `isDefault` telling whether one is set. Empty or null to forget it.
+	"""
+	SECRET
 }
 
 """
@@ -13023,6 +13283,21 @@ enum SubtitleFormatType {
 	of nothing else.
 	"""
 	TTML
+}
+
+type SubtitleTranslation {
+	"""
+	The language it is translated into, ISO 639-1: `fr`.
+	"""
+	language: String!
+	"""
+	The language's name in English: `French`.
+	"""
+	languageName: String!
+	"""
+	The subtitle of the same file it is translated from.
+	"""
+	source: MediaStream
 }
 
 """

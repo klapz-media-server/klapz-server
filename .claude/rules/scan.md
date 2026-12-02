@@ -31,7 +31,8 @@ How Plex does each part: `docs/plex/scanner/discovery.md`, `matching.md`, `analy
 The server never opens a media file to look inside it. Every action on one (probing, hashing,
 measuring, decoding, extracting a track, subtitle, attachment, artwork or frame) goes through
 `klapz-ffmpeg` or its ffprobe (`klapz-ffmpeg -probe`), run as children by
-`klapz-scanner` (`engine/`: `probe`, `identify`, `loudness`, `fingerprint`, `extract_subtitle`,
+`klapz-scanner` (`engine/`: `probe`, `identify`, `loudness`, `fingerprint`, `extract_subtitle(s)`,
+`extract_subtitles_as` and `decode_teletext` for players and translations (see the subtitles rule),
 `preview_index`, `chapter_thumbs`, `artwork`) and read into `klapz_scanner::report`. No
 container/codec crate (`mp4`, `matroska`, `symphonia`, libav…), no hand-written byte parser. A
 need ffmpeg-plex does not meet is a patch to ffmpeg-plex. The scanner creates no directory,
@@ -69,9 +70,26 @@ reads is `.plexignore` (`MAX_IGNORE_FILE`).
   1–16), read before every round. Headers first (`MediaAnalyzer`, ≤ 1 min, always), which queue
   what the file calls for: packets (deep, ≤ 10 min, headers standing if it cannot finish),
   embedded subtitles, seeking thumbnails (BIF).
+- Seeking thumbnails are served by content hash at `/previews/{hash}/{ms}` (`server::extracts`),
+  the picture nearest the time, read from our own BIF by `klapz_scanner::PreviewIndex` (offsets
+  checked, pictures capped at 1 MiB); `MediaFile.previewThumbnails` says where, when one exists.
+  Each picture is filed at its frame's own time (`-frame_pts`, milliseconds): Plex files the
+  last key frame before a time at that time. From every frame decoded by default;
+  `analysis.preview_thumbnails_key_frames_only` (per library) takes each interval's first key
+  frame instead, several times faster.
+- What decodes a file's video (BIF, frame signals, posters, chapter images) names libdav1d for
+  AV1 on that track (`engine::Picture`): ffmpeg's own AV1 decoder only drives hardware.
 - Subtitles and thumbnails go through `MediaExtractor` and live on disk by content hash, not in
   storage (`server::extracts`, `KLAPZ_EXTRACTS_DIR`), built in a working directory and moved in
   whole; found there, not made again for any copy; no content hash, no extraction.
+- Each task, the queue's or a player's read, is an `Activity` while it runs
+  (`ScanControl::activities`, `activities` on the official API, for a library's admins), gone
+  when its work ends, aborted included.
+- **On demand**: `runMediaTasks` (a library, a film, an episode, a season or a series; Plex's
+  `…/analyze` and `…/index`) queues tasks marked `requested` (`media_task.requested`, migration
+  `m0056`): taken before the rest of their kind, whatever their setting, the library's pause
+  lifted. Headers asked for queue their follow-ups as usual, under the settings. What is kept
+  for a content is not made again.
 - `analysis.deep`, `analysis.subtitles`, `analysis.preview_thumbnails` switch tasks on and off,
   server-wide and per library: a task switched off stays queued; a change wakes the queue
   (`ScanControl::settings_changed`).

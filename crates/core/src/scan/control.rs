@@ -11,7 +11,8 @@ use crate::detection::{BackgroundDetection, DetectionError, DetectionKind};
 use crate::files::LibraryFiles;
 use crate::ids::{PartId, RatingKey, SectionId};
 use crate::scan::{
-    scan_section, AnalysisProgress, BackgroundAnalysis, ScanError, ScanRequest, Scanner,
+    scan_section, Activity, AnalysisProgress, BackgroundAnalysis, ContentHash, MediaTask,
+    PreviewThumbnails, ScanError, ScanRequest, Scanner, TaskScope,
 };
 use crate::source_metadata::{Matching, SourceMetadataError};
 
@@ -66,6 +67,22 @@ pub trait ScanControl: Send + Sync + std::fmt::Debug {
     /// A setting of the analysis changed, for the server or a library: what it turned on is
     /// taken at once rather than at the next scan.
     fn settings_changed(&self);
+
+    /// Queues `tasks` on the files of `scope` as asked for: taken before the rest of their
+    /// kind, whatever the settings that turn them on say, the library read again if it waited
+    /// for its next scan. How many files it covers.
+    ///
+    /// # Errors
+    ///
+    /// Storage's failure.
+    async fn request_tasks(&self, scope: TaskScope, tasks: &[MediaTask]) -> Result<u64, ScanError>;
+
+    /// The seeking thumbnails kept for a content, when they were made.
+    async fn preview_thumbnails(&self, hash: &ContentHash) -> Option<PreviewThumbnails>;
+
+    /// What is being done to files now — their headers read, their packets measured, their
+    /// subtitles extracted, their thumbnails made — oldest first.
+    fn activities(&self) -> Vec<Activity>;
 
     /// What the scans read libraries through, and so where a root an owner names is looked
     /// up before a library is given it.
@@ -243,6 +260,18 @@ impl ScanControl for BackgroundScans {
         self.analysis.settings_changed();
     }
 
+    async fn request_tasks(&self, scope: TaskScope, tasks: &[MediaTask]) -> Result<u64, ScanError> {
+        self.analysis.request(scope, tasks).await
+    }
+
+    async fn preview_thumbnails(&self, hash: &ContentHash) -> Option<PreviewThumbnails> {
+        self.analysis.preview_thumbnails(hash).await
+    }
+
+    fn activities(&self) -> Vec<Activity> {
+        self.analysis.activities()
+    }
+
     fn files(&self) -> &dyn LibraryFiles {
         self.scanner.files.as_ref()
     }
@@ -418,10 +447,15 @@ mod tests {
             ))
         }
 
+        async fn preview_thumbnails(&self, _hash: &ContentHash) -> Option<PreviewThumbnails> {
+            None
+        }
+
         async fn generate_preview_thumbnails(
             &self,
             _file: &FileLocation,
             _hash: &ContentHash,
+            _frames: crate::scan::PreviewFrames,
         ) -> Result<Extraction, AnalyzeError> {
             Err(AnalyzeError::Unavailable(
                 "not run in these tests".to_owned(),

@@ -17,7 +17,7 @@ use klapz_core::metadata::{
 use klapz_core::page::Window;
 use klapz_core::scan::{
     AnalysisProgress, MediaTask, NewItem, NewMedia, NewPart, NewSidecar, QueueFilter,
-    ScanRepository, ShowKey, Stored, TaskSwitch,
+    ScanRepository, ShowKey, Stored, TaskScope, TaskSwitch,
 };
 use klapz_core::settings::Switch;
 use klapz_core::testing::read_queued;
@@ -946,6 +946,94 @@ async fn a_task_turned_off_is_left_where_it_is_off() {
 }
 
 #[tokio::test]
+async fn a_task_asked_for_is_taken_first_and_wherever_it_is_off() {
+    let (_, scan, _) = seeded().await;
+    scan.add_item(FILMS, soul(), NOW).await.unwrap();
+    let first = scan.add_item(SERIES, bull(1, None), NOW + 1).await.unwrap();
+    let second = scan.add_item(SERIES, bull(2, None), NOW + 2).await.unwrap();
+    for file in scan
+        .queued_files(10, &QueueFilter::default())
+        .await
+        .unwrap()
+    {
+        scan.store_headers(&file, Some(&probe("soul")), NOW + 3)
+            .await
+            .unwrap();
+    }
+    let thumbnails = |server| QueueFilter {
+        task: Some(MediaTask::PreviewThumbnails),
+        switches: vec![TaskSwitch {
+            task: MediaTask::PreviewThumbnails,
+            switch: Switch {
+                server,
+                except: Vec::new(),
+            },
+        }],
+        ..QueueFilter::default()
+    };
+    let taken = |filter: QueueFilter| {
+        let scan = &scan;
+        async move {
+            scan.queued_files(10, &filter)
+                .await
+                .unwrap()
+                .iter()
+                .map(|file| file.path.rsplit(['/', '\\']).next().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(taken(thumbnails(false)).await, Vec::<String>::new());
+
+    let episode = TaskScope {
+        section: SERIES,
+        item: Some(second),
+    };
+    assert_eq!(
+        scan.request_tasks(episode, &[MediaTask::PreviewThumbnails], NOW + 4)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(taken(thumbnails(false)).await, ["Bull S05E02.mkv"]);
+    assert_eq!(
+        taken(thumbnails(true)).await,
+        ["Bull S05E02.mkv", "Soul.mkv", "Bull S05E01.mkv"],
+        "asked for, it goes before what was queued earlier"
+    );
+
+    // An item of another library is no file of this one.
+    let elsewhere = TaskScope {
+        section: FILMS,
+        item: Some(first),
+    };
+    assert_eq!(
+        scan.request_tasks(elsewhere, &[MediaTask::Packets], NOW + 5)
+            .await
+            .unwrap(),
+        0
+    );
+    let library = TaskScope {
+        section: SERIES,
+        item: None,
+    };
+    assert_eq!(
+        scan.request_tasks(library, &[MediaTask::Headers], NOW + 5)
+            .await
+            .unwrap(),
+        2
+    );
+    let headers: Vec<MediaTask> = scan
+        .queued_files(10, &QueueFilter::default())
+        .await
+        .unwrap()
+        .iter()
+        .filter(|file| file.section == SERIES)
+        .map(|file| file.task)
+        .collect();
+    assert_eq!(headers, [MediaTask::Headers, MediaTask::Headers]);
+}
+
+#[tokio::test]
 async fn a_read_of_a_file_that_changed_since_is_not_stored() {
     let (_, scan, metadata) = seeded().await;
     let key = scan.add_item(FILMS, soul(), NOW).await.unwrap();
@@ -1275,6 +1363,13 @@ impl klapz_core::scan::MediaAnalyzer for BullReader {
 
 #[async_trait::async_trait]
 impl klapz_core::scan::MediaExtractor for BullReader {
+    async fn preview_thumbnails(
+        &self,
+        _hash: &klapz_core::scan::ContentHash,
+    ) -> Option<klapz_core::scan::PreviewThumbnails> {
+        None
+    }
+
     async fn extract_subtitles(
         &self,
         _file: &klapz_core::files::FileLocation,
@@ -1288,6 +1383,7 @@ impl klapz_core::scan::MediaExtractor for BullReader {
         &self,
         _file: &klapz_core::files::FileLocation,
         _hash: &klapz_core::scan::ContentHash,
+        _frames: klapz_core::scan::PreviewFrames,
     ) -> Result<klapz_core::scan::Extraction, klapz_core::scan::AnalyzeError> {
         self.reads.lock().unwrap().push("thumbnails");
         Ok(klapz_core::scan::Extraction::Written)

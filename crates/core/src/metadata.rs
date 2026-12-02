@@ -304,6 +304,9 @@ pub struct MediaStream {
     /// from the smallest, as the analysis found them. Empty when it never measured them.
     pub required_bandwidths: Vec<i32>,
     pub stated: StatedTrack,
+    /// Set on a subtitle a language model translates from another of the file's, which no row
+    /// stores (`core::translation`).
+    pub translation: Option<crate::translation::Translation>,
 }
 
 /// What a file states about a track as the prober printed it, beside the values above, which
@@ -1943,6 +1946,7 @@ mod tests {
                 language: Some(language.to_owned()),
                 ..StatedTrack::default()
             },
+            translation: None,
         }
     }
 

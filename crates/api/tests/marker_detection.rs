@@ -91,6 +91,8 @@ fn schema(scans: Arc<RecordedScans>) -> ApiSchema {
         session_locks: Arc::default(),
         scans,
         settings: Arc::new(InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         matching: None,
     })
 }

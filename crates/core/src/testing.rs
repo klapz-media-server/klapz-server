@@ -4088,6 +4088,13 @@ pub struct RecordedScans {
     >,
     /// How many times a setting of the analysis was said to change.
     pub settings_changes: std::sync::atomic::AtomicUsize,
+    /// What a test says is being done to files.
+    pub activities: std::sync::Mutex<Vec<crate::scan::Activity>>,
+    /// The seeking thumbnails a test says each content has, by its hash.
+    pub previews:
+        std::sync::Mutex<std::collections::HashMap<String, crate::scan::PreviewThumbnails>>,
+    /// The tasks asked for, and on what.
+    pub requested: std::sync::Mutex<Vec<(crate::scan::TaskScope, Vec<crate::scan::MediaTask>)>>,
 }
 
 #[async_trait::async_trait]
@@ -4154,6 +4161,36 @@ impl crate::scan::ScanControl for RecordedScans {
     fn settings_changed(&self) {
         self.settings_changes
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    async fn request_tasks(
+        &self,
+        scope: crate::scan::TaskScope,
+        tasks: &[crate::scan::MediaTask],
+    ) -> Result<u64, crate::scan::ScanError> {
+        self.requested
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((scope, tasks.to_vec()));
+        Ok(1)
+    }
+
+    async fn preview_thumbnails(
+        &self,
+        hash: &crate::scan::ContentHash,
+    ) -> Option<crate::scan::PreviewThumbnails> {
+        self.previews
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(hash.as_str())
+            .copied()
+    }
+
+    fn activities(&self) -> Vec<crate::scan::Activity> {
+        self.activities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn files(&self) -> &dyn crate::files::LibraryFiles {

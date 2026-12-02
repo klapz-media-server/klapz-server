@@ -247,6 +247,28 @@ impl File {
         self.0.open_subtitles_hash.as_deref()
     }
 
+    /// The thumbnails a player shows while seeking, once the analysis made them (the
+    /// `PREVIEW_THUMBNAILS` activity). Null until then, and for a file without video.
+    async fn preview_thumbnails(
+        &self,
+        context: &Context<'_>,
+    ) -> Result<Option<PreviewThumbnailsObject>> {
+        let Some(hash) = self
+            .0
+            .content_hash
+            .as_deref()
+            .and_then(klapz_core::scan::ContentHash::parse)
+        else {
+            return Ok(None);
+        };
+        let kept = context
+            .data::<crate::schema::ApiContext>()?
+            .scans
+            .preview_thumbnails(&hash)
+            .await;
+        Ok(kept.map(|thumbnails| PreviewThumbnailsObject { hash, thumbnails }))
+    }
+
     /// Whether the file embeds a cover image.
     async fn has_thumbnail(&self) -> bool {
         self.0.layout.has_thumbnail
@@ -411,6 +433,39 @@ pub(crate) fn filename_of(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
+/// Where thumbnails are served, below which a content's are named by its hash.
+pub const PREVIEWS_PREFIX: &str = "/previews/";
+
+/// A file's seeking thumbnails: small pictures about `intervalMs` apart, each at the time of
+/// its frame.
+#[derive(Debug)]
+pub struct PreviewThumbnailsObject {
+    hash: klapz_core::scan::ContentHash,
+    thumbnails: klapz_core::scan::PreviewThumbnails,
+}
+
+#[Object(name = "PreviewThumbnails")]
+impl PreviewThumbnailsObject {
+    /// Where they are served: `{url}/{milliseconds}` answers the JPEG shown nearest that time
+    /// in the file, at most 320×240. Every copy of a file shares them, and an address never
+    /// changes what it answers, so a client may cache one for good.
+    async fn url(&self) -> String {
+        format!("{PREVIEWS_PREFIX}{}", self.hash.as_str())
+    }
+
+    /// How far apart they are meant to be, in milliseconds: no finer step finds another
+    /// picture. Drawn from key frames only (`analysis.preview_thumbnails_key_frames_only`),
+    /// each is at its key frame's time, closer or further apart where those are.
+    async fn interval_ms(&self) -> u32 {
+        self.thumbnails.interval_ms
+    }
+
+    /// How many there are. A time past the last answers the last.
+    async fn count(&self) -> u32 {
+        self.thumbnails.picture_count
+    }
+}
+
 /// A track: a video, audio or subtitle stream.
 #[derive(Debug, Clone)]
 pub struct Track(pub MediaStream);
@@ -465,9 +520,20 @@ impl Track {
         self.0.is_forced
     }
 
-    /// Whether the track lives in a separate file next to the media rather than inside it.
+    /// Whether the track lives in a separate file rather than inside the media: a sidecar next
+    /// to it, or a translation.
     async fn is_external(&self) -> bool {
-        self.0.external_path.is_some()
+        self.0.external_path.is_some() || self.0.translation.is_some()
+    }
+
+    /// Set on a subtitle a language model translates from another of the file's: offered in
+    /// every language an owner allows (`subtitles.translation.*` settings), made the first time
+    /// it is read, kept from then on. Read it at `/subtitles/{id}.{srt|vtt|ass}?token=…`, as any
+    /// subtitle, or name it to `startStream`.
+    async fn translation(&self) -> Option<crate::translation::SubtitleTranslation> {
+        self.0
+            .translation
+            .map(crate::translation::SubtitleTranslation)
     }
 
     /// The file a subtitle kept apart from its media lives in, and its text. Null for a track

@@ -74,6 +74,13 @@ fn app_from(library: InMemoryLibrary) -> axum::Router {
 }
 
 fn unauthenticated(library: InMemoryLibrary) -> axum::Router {
+    unauthenticated_with_scans(library, std::sync::Arc::default())
+}
+
+fn unauthenticated_with_scans(
+    library: InMemoryLibrary,
+    scans: std::sync::Arc<klapz_core::testing::RecordedScans>,
+) -> axum::Router {
     let identity = ServerIdentity::new("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", "0.1.0-dev");
     // One identity for both surfaces, as the binary wires it: `/identity` reads the
     // adapter's copy while `/` reads the schema's, and a client that sees two different
@@ -92,7 +99,9 @@ fn unauthenticated(library: InMemoryLibrary) -> axum::Router {
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
-        scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
+        settings_cipher: None,
+        translator: None,
+        scans,
         matching: None,
     });
     router(PlexState::new(identity, schema))
@@ -353,7 +362,8 @@ async fn encodes_hidden_as_a_digit_in_xml_and_a_number_in_json() {
         .await
         .expect("body")
         .to_bytes();
-    assert!(String::from_utf8_lossy(&xml).contains("hidden=\"1\""));
+    let xml = String::from_utf8_lossy(&xml);
+    assert!(xml.contains("hidden=\"1\""));
 
     let json_response = app_with(hidden_section)
         .oneshot(
@@ -476,6 +486,7 @@ async fn capabilities_encode_booleans_per_format() {
 /// Avatar's DTS track.
 fn avatar_audio() -> MediaStream {
     MediaStream {
+        translation: None,
         id: StreamId::new(920),
         file_id: PartId::new(910),
         kind: StreamKind::Audio,
@@ -845,6 +856,8 @@ fn items_app_reading(
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans,
         matching: None,
     });
@@ -1860,6 +1873,8 @@ fn app_as_user(user: i64, role: LibraryRole) -> axum::Router {
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     });
@@ -1915,6 +1930,8 @@ async fn app_as_paired_user() -> axum::Router {
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     });
@@ -2266,6 +2283,8 @@ async fn a_timeline_updates_the_session_of_its_playback_then_closes_it() {
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     });
@@ -2597,6 +2616,162 @@ async fn activities_answer_the_empty_container_the_reference_sends_when_idle() {
         xml,
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<MediaContainer size=\"0\">\n</MediaContainer>\n"
     );
+}
+
+fn busy_app() -> axum::Router {
+    busy_app_over(std::sync::Arc::default())
+}
+
+/// The server reading a file's headers and making the seeking thumbnails of another.
+fn busy_app_over(scans: std::sync::Arc<klapz_core::testing::RecordedScans>) -> axum::Router {
+    use klapz_core::scan::{Activity, ActivityId, MediaTask};
+    *scans.activities.lock().unwrap() =
+        [(12, MediaTask::Headers), (15, MediaTask::PreviewThumbnails)]
+            .map(|(id, task)| Activity {
+                id: ActivityId::new(id),
+                task,
+                section: SectionId::new(4),
+                part: klapz_core::PartId::new(id),
+                started_at: 0,
+            })
+            .to_vec();
+    let library = InMemoryLibrary::new(vec![section_with_uuid(
+        4,
+        SectionKind::Movie,
+        "VF - Films",
+        false,
+        "2cd48489-54c0-41e9-ae62-f3dcb0f3c249",
+    )]);
+    authenticated(unauthenticated_with_scans(library, scans))
+}
+
+async fn send_to(app: axum::Router, method: &str, uri: &str) -> (StatusCode, String) {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::ACCEPT, "application/json")
+        .header("X-Plex-Token", TOKEN)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+#[tokio::test]
+async fn activities_list_the_work_under_way_under_the_types_plex_web_shows() {
+    let (status, body) = send_to(busy_app(), "GET", "/activities").await;
+    assert_eq!(status, StatusCode::OK);
+    let activity = |uuid: &str, kind: &str, title: &str| {
+        serde_json::json!({
+            "uuid": uuid,
+            "type": kind,
+            "cancellable": false,
+            "userID": 1,
+            "title": title,
+            "progress": -1,
+        })
+    };
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({ "MediaContainer": { "size": 2, "Activity": [
+            activity("12", "library.update.item.metadata", "Analyzing Media"),
+            activity("15", "media.generate.bif", "Generating video preview thumbnails"),
+        ] } })
+    );
+
+    let request = Request::builder()
+        .uri("/activities")
+        .header("X-Plex-Token", TOKEN)
+        .body(Body::empty())
+        .unwrap();
+    let response = busy_app().oneshot(request).await.unwrap();
+    let xml = response.into_body().collect().await.unwrap().to_bytes();
+    let xml = String::from_utf8_lossy(&xml);
+    let thumbnails = "<Activity uuid=\"15\" type=\"media.generate.bif\" cancellable=\"0\" \
+        userID=\"1\" title=\"Generating video preview thumbnails\" progress=\"-1\" />";
+    assert!(xml.contains(thumbnails), "{xml}");
+}
+
+#[tokio::test]
+async fn no_activity_can_be_cancelled_and_one_unknown_is_not_found() {
+    assert_eq!(
+        send_to(busy_app(), "DELETE", "/activities/15").await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send_to(busy_app(), "DELETE", "/activities/16").await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn the_notification_socket_answers_a_plain_get_not_found() {
+    // As the reference does: it waits for a WebSocket upgrade.
+    for path in ["/:/websocket/notifications", "/:/websockets/notifications"] {
+        assert_eq!(
+            send_to(busy_app(), "GET", path).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+}
+
+/// The event and activity of the socket's next notification.
+async fn next_activity(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> (String, String) {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let Some(Ok(Message::Text(text))) = socket.next().await else {
+        panic!("the socket closed");
+    };
+    let message: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let container = &message["NotificationContainer"];
+    assert_eq!(container["type"], "activity");
+    let notification = &container["ActivityNotification"][0];
+    assert_eq!(notification["uuid"], notification["Activity"]["uuid"]);
+    (
+        notification["event"].as_str().unwrap().to_owned(),
+        notification["Activity"]["uuid"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    )
+}
+
+#[tokio::test]
+async fn the_notification_socket_announces_each_activity_as_it_starts_and_ends() {
+    let scans = std::sync::Arc::new(klapz_core::testing::RecordedScans::default());
+    let app = busy_app_over(std::sync::Arc::clone(&scans));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://{address}/:/websockets/notifications"))
+            .await
+            .unwrap();
+    assert_eq!(
+        next_activity(&mut socket).await,
+        ("started".to_owned(), "12".to_owned())
+    );
+    assert_eq!(
+        next_activity(&mut socket).await,
+        ("started".to_owned(), "15".to_owned())
+    );
+
+    scans
+        .activities
+        .lock()
+        .unwrap()
+        .retain(|activity| activity.id.get() != 12);
+    assert_eq!(
+        next_activity(&mut socket).await,
+        ("ended".to_owned(), "12".to_owned())
+    );
+    server.abort();
 }
 
 #[tokio::test]
@@ -3463,6 +3638,8 @@ fn editing_app(principal: Principal) -> axum::Router {
         streams: std::sync::Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     });
@@ -4779,6 +4956,8 @@ async fn playing(
         collections: std::sync::Arc::new(klapz_core::testing::InMemoryCollections::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     });
@@ -5085,6 +5264,8 @@ fn markers_app_over(store: std::sync::Arc<InMemoryMetadata>, principal: Principa
         collections: std::sync::Arc::new(klapz_core::testing::InMemoryCollections::default()),
         session_locks: std::sync::Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans: std::sync::Arc::new(klapz_core::testing::RecordedScans::default()),
         matching: None,
     });
@@ -5910,4 +6091,48 @@ async fn a_listing_says_where_chapters_came_from_and_lists_none() {
     assert_eq!(status, StatusCode::OK);
     assert!(xml.contains("chapterSource=\"agent\""), "{xml}");
     assert!(chapter_lines(&xml).is_empty(), "{xml}");
+}
+
+#[tokio::test]
+async fn an_analysis_or_thumbnails_asked_for_are_queued_on_the_files_named() {
+    use klapz_core::scan::{MediaTask, TaskScope};
+    let scans = std::sync::Arc::new(klapz_core::testing::RecordedScans::default());
+    let app = || {
+        items_app_reading(
+            klapz_core::metadata::FileAnalysis::Complete,
+            std::sync::Arc::clone(&scans),
+        )
+    };
+    for uri in [
+        "/library/metadata/100,101/analyze?thumbOffset=10",
+        "/library/metadata/100/index?force=1",
+        "/library/sections/4/analyze",
+    ] {
+        assert_eq!(send(app(), "PUT", uri).await, StatusCode::OK, "{uri}");
+    }
+    let scope = |item: Option<i64>| TaskScope {
+        section: SectionId::new(4),
+        item: item.map(RatingKey::new),
+    };
+    assert_eq!(
+        *scans.requested.lock().unwrap(),
+        [
+            (scope(Some(100)), vec![MediaTask::Headers]),
+            (scope(Some(101)), vec![MediaTask::Headers]),
+            (scope(Some(100)), vec![MediaTask::PreviewThumbnails]),
+            (scope(None), vec![MediaTask::Headers]),
+        ]
+    );
+    for uri in [
+        "/library/metadata/999/analyze",
+        "/library/metadata/999/index",
+        "/library/sections/999/analyze",
+    ] {
+        assert_eq!(
+            send(app(), "PUT", uri).await,
+            StatusCode::NOT_FOUND,
+            "{uri}"
+        );
+    }
+    assert_eq!(scans.requested.lock().unwrap().len(), 4);
 }

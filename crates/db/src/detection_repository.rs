@@ -253,40 +253,6 @@ impl SqlDetectionRepository {
         Ok(known)
     }
 
-    /// The films and episodes `item` stands for: itself, a season's episodes, a series'.
-    async fn playable_under(&self, item: RatingKey) -> Result<Vec<i64>, DbErr> {
-        let Some(row) = metadata_item::Entity::find_by_id(item.get())
-            .one(&self.connection)
-            .await?
-        else {
-            return Ok(Vec::new());
-        };
-        match row.kind.as_str() {
-            "movie" | "episode" => Ok(vec![row.id]),
-            "season" => self.children(&[row.id]).await,
-            "show" => {
-                let seasons = self.children(&[row.id]).await?;
-                let mut episodes = Vec::new();
-                for chunk in seasons.chunks(BATCH) {
-                    episodes.extend(self.children(chunk).await?);
-                }
-                Ok(episodes)
-            }
-            _ => Ok(Vec::new()),
-        }
-    }
-
-    async fn children(&self, parents: &[i64]) -> Result<Vec<i64>, DbErr> {
-        metadata_item::Entity::find()
-            .select_only()
-            .column(metadata_item::Column::Id)
-            .filter(metadata_item::Column::ParentId.is_in(parents.iter().copied()))
-            .order_by_asc(metadata_item::Column::Id)
-            .into_tuple()
-            .all(&self.connection)
-            .await
-    }
-
     /// The target an item is: its first version, read when it is one file of known length.
     async fn target(
         &self,
@@ -498,7 +464,9 @@ impl DetectionRepository for SqlDetectionRepository {
         kinds: &[DetectionKind],
         force: bool,
     ) -> Result<bool, DetectionError> {
-        let items = self.playable_under(item).await.map_err(storage)?;
+        let items = playable_under(&self.connection, item)
+            .await
+            .map_err(storage)?;
         if items.is_empty() {
             return Ok(false);
         }
@@ -527,6 +495,43 @@ impl DetectionRepository for SqlDetectionRepository {
         transaction.commit().await.map_err(storage)?;
         Ok(true)
     }
+}
+
+/// The films and episodes `item` stands for: itself, a season's episodes, a series'.
+pub(crate) async fn playable_under<C: ConnectionTrait>(
+    connection: &C,
+    item: RatingKey,
+) -> Result<Vec<i64>, DbErr> {
+    let Some(row) = metadata_item::Entity::find_by_id(item.get())
+        .one(connection)
+        .await?
+    else {
+        return Ok(Vec::new());
+    };
+    match row.kind.as_str() {
+        "movie" | "episode" => Ok(vec![row.id]),
+        "season" => children(connection, &[row.id]).await,
+        "show" => {
+            let seasons = children(connection, &[row.id]).await?;
+            let mut episodes = Vec::new();
+            for chunk in seasons.chunks(BATCH) {
+                episodes.extend(children(connection, chunk).await?);
+            }
+            Ok(episodes)
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
+async fn children<C: ConnectionTrait>(connection: &C, parents: &[i64]) -> Result<Vec<i64>, DbErr> {
+    metadata_item::Entity::find()
+        .select_only()
+        .column(metadata_item::Column::Id)
+        .filter(metadata_item::Column::ParentId.is_in(parents.iter().copied()))
+        .order_by_asc(metadata_item::Column::Id)
+        .into_tuple()
+        .all(connection)
+        .await
 }
 
 async fn record<C: ConnectionTrait>(

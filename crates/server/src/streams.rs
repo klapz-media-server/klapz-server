@@ -36,7 +36,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use futures_util::StreamExt as _;
-use klapz_core::language::{Language, LanguageTag};
 use klapz_core::lifecycle::{Lifecycle, SessionLocks};
 use klapz_core::marker::{Marker, MarkerKind};
 use klapz_core::playback::{PlaybackOutput, PlaybackRepository, StreamDecision};
@@ -46,7 +45,7 @@ use klapz_core::stream::SubtitleFormat as PlayerSubtitleFormat;
 use klapz_core::stream::{
     Delivery, DynamicRange, FallbackRefusal, StartedStream, StreamChapter, StreamEngine,
     StreamError, StreamOrder, StreamProtocol, StreamQuality, StreamTrack, SubtitleFile,
-    SubtitleOutput,
+    SubtitleMedia, SubtitleOutput,
 };
 use klapz_transcoder::adapt;
 use klapz_transcoder::media::{read_sidecar, resolve_sidecar, resolve_within};
@@ -63,6 +62,9 @@ use subtle::ConstantTimeEq;
 use tokio::io::AsyncReadExt as _;
 use tower::ServiceExt as _;
 use tower_http::services::ServeFile;
+
+use crate::subtitle_files::{subtitle_response, translation_body, SubtitleFiles};
+use crate::translations::Translations;
 
 /// How often reading a stream counts as a sign of life for its session. A player reads a
 /// segment every few seconds; one write to the sessions per segment would be for nothing.
@@ -81,6 +83,8 @@ pub struct Streams {
     transcoder: Arc<Transcoder>,
     /// Read at every start, so that an owner's change applies from the next stream.
     settings: Arc<dyn SettingsRepository>,
+    translations: Arc<Translations>,
+    subtitle_files: Arc<SubtitleFiles>,
     entries: Mutex<HashMap<String, Entry>>,
 }
 
@@ -114,6 +118,8 @@ struct Conversion {
     subtitle: Option<TextSubtitle>,
     /// The tracks served beside it.
     subtitle_files: Vec<ServedSubtitle>,
+    /// The file, for the translations served beside it.
+    media: SubtitleMedia,
     /// The work's markers, which the manifests announce.
     markers: Vec<Marker>,
     /// What the manifest signals, in its protocol's way; empty for nothing.
@@ -121,12 +127,14 @@ struct Conversion {
 }
 
 /// A subtitle track of the file served beside a conversion.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct ServedSubtitle {
     /// Its position in the file.
     position: i32,
     format: PlayerSubtitleFormat,
     decision: StreamDecision,
+    /// Set on a translation, which the transcoder does not extract.
+    translated: Option<StreamTrack>,
 }
 
 /// A subtitle beside a conversion, text or pictures as TTML.
@@ -135,6 +143,8 @@ struct TextSubtitle {
     format: PlayerSubtitleFormat,
     /// As stored, `fr`: what a DASH manifest's `lang` takes.
     language: Option<String>,
+    /// Set on a translation, which the transcoder does not extract.
+    translated: Option<StreamTrack>,
 }
 
 impl TextSubtitle {
@@ -143,6 +153,7 @@ impl TextSubtitle {
             SubtitleOutput::Text { track, format } => Some(Self {
                 format: *format,
                 language: track.language.map(|tag| tag.to_string()),
+                translated: track.translation.is_some().then(|| track.clone()),
             }),
             SubtitleOutput::Burn { .. } => None,
         }
@@ -227,36 +238,50 @@ impl Picture {
 }
 
 fn track(track: &StreamTrack) -> Track {
-    Track {
-        index: track.position,
-        codec: track.codec.clone(),
-        language: track.language.map(|tag| tag.to_string()),
-        language_code: track
-            .language
-            .map(LanguageTag::language)
-            .filter(|language| language.is_language())
-            .and_then(Language::terminological_code)
-            .map(ToOwned::to_owned),
-        teletext_page: track.teletext_page,
-    }
+    crate::subtitle_files::engine_track(track)
 }
 
-fn subtitle_delivery(subtitle: &SubtitleOutput) -> SubtitleDelivery {
+/// Milliseconds of a media's timeline in seconds, none below zero.
+fn seconds(ms: i64) -> f64 {
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "milliseconds of a media's timeline, far below 2^52"
+    )]
+    let seconds = ms.max(0) as f64 / 1000.0;
+    seconds
+}
+
+/// What the transcoder does with the subtitle asked for. A translation beside the stream is
+/// none of its business, served by the translations; one burned in is read from the file it is
+/// kept in, `translated`.
+fn subtitle_delivery(
+    subtitle: &SubtitleOutput,
+    translated: Option<PathBuf>,
+) -> Option<SubtitleDelivery> {
     match subtitle {
         SubtitleOutput::Burn {
             track: burned,
             scale,
-        } => SubtitleDelivery::Burn {
-            track: track(burned),
-            scale: *scale,
-        },
+        } => {
+            let mut track = track(burned);
+            if let Some(file) = translated {
+                track.index = 0;
+                "subrip".clone_into(&mut track.codec);
+                track.file = Some(file);
+            }
+            Some(SubtitleDelivery::Burn {
+                track,
+                scale: *scale,
+            })
+        }
+        SubtitleOutput::Text { track: text, .. } if text.translation.is_some() => None,
         SubtitleOutput::Text {
             track: text,
             format,
-        } => SubtitleDelivery::Text {
+        } => Some(SubtitleDelivery::Text {
             track: track(text),
             format: subtitle_format(*format),
-        },
+        }),
     }
 }
 
@@ -267,9 +292,13 @@ fn served_tracks(
 ) -> impl Iterator<Item = (&StreamTrack, PlayerSubtitleFormat)> {
     order.source.subtitles.iter().filter_map(|subtitle| {
         let format = PlayerSubtitleFormat::for_track(&subtitle.codec, &order.subtitle_formats)?;
-        subtitle_format(format)
-            .holds(&subtitle.codec)
-            .then_some((subtitle, format))
+        // A translation is text, in any text format.
+        let held = if subtitle.translation.is_some() {
+            format != PlayerSubtitleFormat::Ttml
+        } else {
+            subtitle_format(format).holds(&subtitle.codec)
+        };
+        held.then_some((subtitle, format))
     })
 }
 
@@ -283,14 +312,26 @@ fn served_subtitles(order: &StreamOrder) -> Vec<ServedSubtitle> {
                 format,
             }
             .decision(),
+            translated: track.translation.is_some().then(|| track.clone()),
         })
         .collect()
 }
 
+/// The tracks the transcoder extracts as the stream starts: every one served but the
+/// translations, which are made apart.
 fn text_subtitles(order: &StreamOrder) -> Vec<(Track, SubtitleFormat)> {
     served_tracks(order)
+        .filter(|(subtitle, _)| subtitle.translation.is_none())
         .map(|(subtitle, format)| (track(subtitle), subtitle_format(format)))
         .collect()
+}
+
+fn media_of(order: &StreamOrder) -> SubtitleMedia {
+    SubtitleMedia {
+        path: order.source.path.clone(),
+        roots: order.source.roots.clone(),
+        content_hash: order.source.content_hash.clone(),
+    }
 }
 
 const fn subtitle_format(format: PlayerSubtitleFormat) -> SubtitleFormat {
@@ -383,12 +424,48 @@ fn narrow(value: i64) -> Option<i32> {
 }
 
 impl Streams {
-    pub fn new(transcoder: Arc<Transcoder>, settings: Arc<dyn SettingsRepository>) -> Self {
+    pub fn new(
+        transcoder: Arc<Transcoder>,
+        settings: Arc<dyn SettingsRepository>,
+        translations: Arc<Translations>,
+    ) -> Self {
         Self {
+            subtitle_files: Arc::new(SubtitleFiles::new(
+                Arc::clone(&transcoder),
+                Arc::clone(&translations),
+            )),
             transcoder,
             settings,
+            translations,
             entries: Mutex::default(),
         }
+    }
+
+    /// What serves `/subtitles/…`.
+    pub fn subtitle_files(&self) -> Arc<SubtitleFiles> {
+        Arc::clone(&self.subtitle_files)
+    }
+
+    /// The translation a stream burns in, whole: the stream waits for it, since a picture
+    /// cannot be drawn with lines that are not there yet.
+    async fn burned_translation(
+        &self,
+        order: &StreamOrder,
+    ) -> Result<Option<PathBuf>, StreamError> {
+        let Some(SubtitleOutput::Burn { track, .. }) = &order.subtitle else {
+            return Ok(None);
+        };
+        let Some(translation) = track.translation.as_deref() else {
+            return Ok(None);
+        };
+        self.translations
+            .complete(&media_of(order), translation)
+            .await
+            .map(Some)
+            .map_err(|error| {
+                tracing::warn!(%error, "a translation to burn in could not be made");
+                StreamError::SubtitleNotDeliverable
+            })
     }
 
     /// The preset and rate factor an owner chose, read at every start. Settings that cannot be
@@ -567,16 +644,13 @@ impl Streams {
         .map_err(stream_error)?;
         let top = *ladder.top();
         let duration_ms = measured.duration_ms.unwrap_or(0).max(0);
-        #[allow(
-            clippy::cast_precision_loss,
-            reason = "a position in milliseconds, far below 2^52"
-        )]
-        let offset = (order.position_ms > 0).then(|| order.position_ms as f64 / 1000.0);
+        let offset = (order.position_ms > 0).then(|| seconds(order.position_ms));
         let pictures = ladder
             .rungs
             .iter()
             .map(|rung| Picture::of(measured, rung))
             .collect();
+        let translated = self.burned_translation(&order).await?;
         let replaced = self
             .transcoder
             .start_stream(StreamRequest {
@@ -584,13 +658,17 @@ impl Streams {
                 playback: order.playback.clone(),
                 asked_at: order.asked_at,
                 source,
+                source_hash: measured.content_hash.clone(),
                 video: track(&measured.video),
                 audio: track(&measured.audio),
                 ladder: ladder.clone(),
                 offset,
                 protocol,
                 total_ms: u64::try_from(duration_ms).unwrap_or(0),
-                subtitle: order.subtitle.as_ref().map(subtitle_delivery),
+                subtitle: order
+                    .subtitle
+                    .as_ref()
+                    .and_then(|subtitle| subtitle_delivery(subtitle, translated)),
                 text_subtitles: text_subtitles(&order),
                 h264: self.h264_tuning().await,
                 tone_map,
@@ -603,7 +681,7 @@ impl Streams {
             AudioAction::ConvertToAac => i64::from(top.audio_kbps()) * 1000,
             AudioAction::Copy => i64::from(measured.audio.bitrate.unwrap_or(0)),
         };
-        let conversion = Conversion {
+        let conversion = Arc::new(Conversion {
             protocol,
             ladder,
             pictures,
@@ -612,10 +690,10 @@ impl Streams {
             frame_rate: measured.frame_rate,
             subtitle: text_subtitle.clone(),
             subtitle_files: served_subtitles(&order),
+            media: media_of(&order),
             markers: order.markers.clone(),
             chapters: order.chapters,
-        };
-        let conversion = Arc::new(conversion);
+        });
         let (id, token) = self.admit(order.key, Content::Converted(Arc::clone(&conversion)));
         let manifest = match protocol {
             Protocol::Dash => "manifest.mpd",
@@ -1108,11 +1186,6 @@ async fn apple_chapters(
 /// without a language. A chapter the file does not name has no `titles`, and a player names
 /// it itself.
 fn apple_chapter_document(chapters: &[StreamChapter]) -> serde_json::Value {
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "milliseconds of a media's timeline, far below 2^52"
-    )]
-    let seconds = |ms: i64| ms.max(0) as f64 / 1000.0;
     chapters
         .iter()
         .zip(1_u32..)
@@ -1240,6 +1313,9 @@ async fn subtitles(
     else {
         return Err(Refusal::NotFound);
     };
+    if let Some(translated) = &subtitle.translated {
+        return Ok(translated_response(&routes, &conversion, translated, subtitle.format).await);
+    }
     let transcoder = Arc::clone(&routes.streams.transcoder);
     Ok(whole_subtitle(subtitle.mime_type(), async move {
         transcoder.subtitles(&key).await
@@ -1256,20 +1332,33 @@ async fn subtitle_file(
     let (key, conversion) = routes.conversion(&id, &secret).await?;
     let (position, extension) = name.split_once('.').ok_or(Refusal::NotFound)?;
     let position: i32 = position.parse().map_err(|_| Refusal::NotFound)?;
-    let Some(format) = conversion
-        .subtitle_files
-        .iter()
-        .find(|served| {
-            served.position == position && subtitle_format(served.format).extension() == extension
-        })
-        .map(|served| subtitle_format(served.format))
-    else {
+    let Some(served) = conversion.subtitle_files.iter().find(|served| {
+        served.position == position && subtitle_format(served.format).extension() == extension
+    }) else {
         return Err(Refusal::NotFound);
     };
+    if let Some(translated) = &served.translated {
+        return Ok(translated_response(&routes, &conversion, translated, served.format).await);
+    }
+    let format = subtitle_format(served.format);
     let transcoder = Arc::clone(&routes.streams.transcoder);
     Ok(whole_subtitle(format.mime_type(), async move {
         transcoder.subtitle_file(&key, position).await
     }))
+}
+
+/// A translation beside a conversion, followed as it is made.
+async fn translated_response(
+    routes: &Sessions,
+    conversion: &Conversion,
+    track: &StreamTrack,
+    format: PlayerSubtitleFormat,
+) -> Response {
+    let translations = &routes.streams.translations;
+    match translation_body(translations, &conversion.media, track, format).await {
+        Ok(body) => subtitle_response(format, body),
+        Err(status) => status.into_response(),
+    }
 }
 
 /// A subtitle answered at once, its body following when the extraction is done. A failed
@@ -1472,11 +1561,7 @@ fn hls_date_ranges(markers: &[Marker]) -> String {
     let mut text = String::new();
     for (kind, name) in ANNOUNCED {
         for (marker, end) in spans_of(markers, kind) {
-            #[allow(
-                clippy::cast_precision_loss,
-                reason = "a span in milliseconds, far below 2^52"
-            )]
-            let seconds = (end - marker.start_ms) as f64 / 1000.0;
+            let seconds = seconds(end - marker.start_ms);
             // Writing to a `String` cannot fail.
             let _ = writeln!(
                 text,
@@ -1737,7 +1822,7 @@ mod tests {
             key: key.to_owned(),
             value: value.map(str::to_owned),
         }];
-        settings::update_settings(repository, &chosen, klapz_core::UserId::new(1), 0)
+        settings::update_settings(repository, None, &chosen, klapz_core::UserId::new(1), 0)
             .await
             .unwrap()
             .unwrap();
@@ -1746,7 +1831,7 @@ mod tests {
     #[tokio::test]
     async fn a_stream_takes_the_tone_mapping_an_owner_chose() {
         let repository = Arc::new(klapz_core::testing::InMemorySettings::default());
-        let streams = Streams::new(Arc::new(Transcoder::default()), repository.clone());
+        let streams = engine(repository.clone());
         let chosen = |pairs: &[(&settings::SettingDefinition, &str)]| {
             pairs
                 .iter()
@@ -1763,10 +1848,16 @@ mod tests {
             (&settings::TONE_MAPPING_PEAK, "10"),
             (&settings::TONE_MAPPING_PARAMETER, "0.3"),
         ]);
-        settings::update_settings(repository.as_ref(), &update, klapz_core::UserId::new(1), 0)
-            .await
-            .unwrap()
-            .unwrap();
+        settings::update_settings(
+            repository.as_ref(),
+            None,
+            &update,
+            klapz_core::UserId::new(1),
+            0,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(
             streams.tone_mapping().await,
             Some(ToneMapping {
@@ -1778,17 +1869,23 @@ mod tests {
             })
         );
         let off = chosen(&[(&settings::TONE_MAPPING_ENABLED, "false")]);
-        settings::update_settings(repository.as_ref(), &off, klapz_core::UserId::new(1), 0)
-            .await
-            .unwrap()
-            .unwrap();
+        settings::update_settings(
+            repository.as_ref(),
+            None,
+            &off,
+            klapz_core::UserId::new(1),
+            0,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(streams.tone_mapping().await, None);
     }
 
     #[tokio::test]
     async fn a_stream_takes_the_tuning_an_owner_chose() {
         let repository = Arc::new(klapz_core::testing::InMemorySettings::default());
-        let streams = Streams::new(Arc::new(Transcoder::default()), repository.clone());
+        let streams = engine(repository.clone());
         assert_eq!(
             streams.h264_tuning().await,
             H264Tuning {
@@ -1923,6 +2020,7 @@ mod tests {
     #[test]
     fn a_text_subtitle_is_an_adaptation_set_of_one_whole_file() {
         let subtitle = TextSubtitle {
+            translated: None,
             format: PlayerSubtitleFormat::WebVtt,
             language: Some("fr".to_owned()),
         };
@@ -1949,6 +2047,7 @@ mod tests {
         assert!(set < text.find("</Period>").unwrap());
         // A language that is no tag is left out of the manifest.
         let odd = TextSubtitle {
+            translated: None,
             format: PlayerSubtitleFormat::Ass,
             language: Some("fr\" onload=\"x".to_owned()),
         };
@@ -1956,6 +2055,7 @@ mod tests {
         assert!(text.contains(r#"mimeType="text/x-ssa">"#), "{text}");
         assert!(!text.contains("lang="));
         let pictures = TextSubtitle {
+            translated: None,
             format: PlayerSubtitleFormat::Ttml,
             language: Some("fr".to_owned()),
         };
@@ -1989,9 +2089,48 @@ mod tests {
             frame_rate: Some(25.0),
             subtitle: None,
             subtitle_files: Vec::new(),
+            media: SubtitleMedia {
+                path: String::new(),
+                roots: Vec::new(),
+                content_hash: None,
+            },
             markers: Vec::new(),
             chapters: Vec::new(),
         }
+    }
+
+    /// A translator no test reaches: none is set up in their settings.
+    #[derive(Debug)]
+    struct NoTranslator;
+
+    #[async_trait::async_trait]
+    impl klapz_core::translation::SubtitleTranslator for NoTranslator {
+        async fn translate(
+            &self,
+            _config: &klapz_core::translation::TranslationConfig,
+            _batch: &klapz_core::translation::BatchRequest<'_>,
+        ) -> Result<Vec<String>, klapz_core::translation::TranslationError> {
+            Err(klapz_core::translation::TranslationError::NotConfigured)
+        }
+
+        async fn models(
+            &self,
+            _provider: &str,
+            _config: Option<&klapz_core::translation::TranslationConfig>,
+        ) -> Result<Vec<String>, klapz_core::translation::TranslationError> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn engine(settings: Arc<dyn SettingsRepository>) -> Streams {
+        let transcoder = Arc::new(Transcoder::default());
+        let translations = Arc::new(Translations::new(
+            Arc::clone(&transcoder),
+            Arc::new(NoTranslator),
+            Arc::clone(&settings),
+            None,
+        ));
+        Streams::new(transcoder, settings, translations)
     }
 
     #[test]
@@ -2323,6 +2462,7 @@ mod tests {
             language: None,
             bitrate: Some(256_000),
             teletext_page: None,
+            translation: None,
         };
         StreamOrder {
             key: "u1~k".to_owned(),
@@ -2341,6 +2481,7 @@ mod tests {
                 frame_rate: None,
                 duration_ms: Some(1000),
                 dynamic_range: DynamicRange::Sdr,
+                content_hash: None,
                 video: track("h264"),
                 audio: track("aac"),
                 subtitles: Vec::new(),
@@ -2382,6 +2523,7 @@ mod tests {
             language: None,
             bitrate: None,
             teletext_page: None,
+            translation: None,
         };
         asked.source.subtitles = vec![
             subtitle(3, "ass"),
@@ -2490,10 +2632,9 @@ mod tests {
     #[tokio::test]
     async fn a_file_played_as_it_is_opens_with_its_secret_only() {
         let scratch = Scratch::new("original");
-        let streams = Arc::new(Streams::new(
-            Arc::new(Transcoder::default()),
-            Arc::new(klapz_core::testing::InMemorySettings::default()),
-        ));
+        let streams = Arc::new(engine(Arc::new(
+            klapz_core::testing::InMemorySettings::default(),
+        )));
         let started = streams.start(order(&scratch)).await.unwrap();
         assert!(started.url.starts_with("/streams/"));
         assert_eq!(started.video, StreamDecision::Copy);
@@ -2515,10 +2656,9 @@ mod tests {
     #[tokio::test]
     async fn reading_a_stream_keeps_its_session_alive_at_most_every_interval() {
         let scratch = Scratch::new("keep-alive");
-        let streams = Arc::new(Streams::new(
-            Arc::new(Transcoder::default()),
-            Arc::new(klapz_core::testing::InMemorySettings::default()),
-        ));
+        let streams = Arc::new(engine(Arc::new(
+            klapz_core::testing::InMemorySettings::default(),
+        )));
         let sessions = Arc::new(InMemoryPlayback::default());
         let started = streams.start(order(&scratch)).await.unwrap();
         let first = sessions.start(recorded("u1~k"), 0).await.unwrap();
@@ -2548,10 +2688,9 @@ mod tests {
     #[tokio::test]
     async fn a_terminated_session_takes_its_stream_down_at_the_next_due_read() {
         let scratch = Scratch::new("terminated");
-        let streams = Arc::new(Streams::new(
-            Arc::new(Transcoder::default()),
-            Arc::new(klapz_core::testing::InMemorySettings::default()),
-        ));
+        let streams = Arc::new(engine(Arc::new(
+            klapz_core::testing::InMemorySettings::default(),
+        )));
         let sessions = Arc::new(InMemoryPlayback::default());
         let started = streams.start(order(&scratch)).await.unwrap();
         let now = klapz_core::now_epoch();
@@ -2567,10 +2706,7 @@ mod tests {
     #[tokio::test]
     async fn a_file_is_never_idle_by_itself() {
         let scratch = Scratch::new("never-idle");
-        let streams = Streams::new(
-            Arc::new(Transcoder::default()),
-            Arc::new(klapz_core::testing::InMemorySettings::default()),
-        );
+        let streams = engine(Arc::new(klapz_core::testing::InMemorySettings::default()));
         streams.start(order(&scratch)).await.unwrap();
         assert!(streams.idle().is_empty());
         assert!(!streams.stop_if_idle("u1~k"));
@@ -2582,10 +2718,7 @@ mod tests {
     #[tokio::test]
     async fn a_file_outside_its_library_is_not_streamed() {
         let scratch = Scratch::new("outside");
-        let streams = Streams::new(
-            Arc::new(Transcoder::default()),
-            Arc::new(klapz_core::testing::InMemorySettings::default()),
-        );
+        let streams = engine(Arc::new(klapz_core::testing::InMemorySettings::default()));
         let mut order = order(&scratch);
         order.source.roots = vec![scratch.0.join("elsewhere").display().to_string()];
         assert!(matches!(

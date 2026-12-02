@@ -62,7 +62,8 @@ thumbnails (§4). Each kind of task runs in a pool of its own, as many files at 
 `analysis.concurrency.*` says (2 for the headers, 1 for each other by default), a minute at
 most for the headers and ten for the packets. A player does not wait for the
 queue: `startStream` and `readMediaFile` read a file's headers at once when they are what it
-waits for. The queue is storage's, so a server that stops leaves it to the next.
+waits for. An admin asks for work on a library or an item with `runMediaTasks` (Plex's
+`…/analyze` and `…/index`): it is taken before the rest of its kind, whatever its setting. The queue is storage's, so a server that stops leaves it to the next.
 
 `thumbOffset` and `artOffset` on `PUT …/analyze` become the scanner's `--thumbOffset` and
 `--artOffset <percent>` (**binary**, help text). `--no-thumbs` skips image generation.

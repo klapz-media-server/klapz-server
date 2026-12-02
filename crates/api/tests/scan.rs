@@ -50,6 +50,8 @@ fn schema(scans: Arc<RecordedScans>) -> ApiSchema {
         streams: Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: Arc::default(),
         settings: std::sync::Arc::new(klapz_core::testing::InMemorySettings::default()),
+        settings_cipher: None,
+        translator: None,
         scans,
         matching: None,
     })
@@ -251,4 +253,91 @@ async fn a_library_s_admins_read_why_its_last_scan_stopped_and_its_viewers_do_no
     );
     let viewer = run(&schema, user(), query, json!({ "id": library(27) })).await;
     assert_eq!(viewer["node"]["scanFailure"], Value::Null);
+}
+
+const RUN: &str = r"
+mutation Run($input: RunMediaTasksInput!) {
+  runMediaTasks(input: $input) { clientMutationId queuedFileCount userErrors { field code } }
+}
+";
+
+#[tokio::test]
+async fn a_librarys_admins_queue_work_on_its_files_and_its_readers_cannot() {
+    use klapz_core::scan::{MediaTask, TaskScope};
+    let scans = Arc::new(RecordedScans::default());
+    let schema = schema(Arc::clone(&scans));
+    let data = run(
+        &schema,
+        user(),
+        RUN,
+        json!({ "input": {
+            "clientMutationId": "a",
+            "targetId": library(28),
+            "kinds": ["PREVIEW_THUMBNAILS", "SUBTITLE_EXTRACTION", "PREVIEW_THUMBNAILS"],
+        } }),
+    )
+    .await;
+    assert_eq!(
+        data["runMediaTasks"],
+        json!({ "clientMutationId": "a", "queuedFileCount": 1, "userErrors": [] })
+    );
+    let analyzed = run(
+        &schema,
+        klapz_core::testing::owner(),
+        RUN,
+        json!({ "input": { "targetId": library(27) } }),
+    )
+    .await;
+    assert_eq!(analyzed["runMediaTasks"]["userErrors"], json!([]));
+    assert_eq!(
+        *scans.requested.lock().unwrap(),
+        [
+            (
+                TaskScope {
+                    section: SectionId::new(28),
+                    item: None
+                },
+                vec![MediaTask::Subtitles, MediaTask::PreviewThumbnails]
+            ),
+            (
+                TaskScope {
+                    section: SectionId::new(27),
+                    item: None
+                },
+                vec![MediaTask::Headers]
+            ),
+        ]
+    );
+
+    let refused = |target: &str, code: &str| {
+        let schema = &schema;
+        let (target, code) = (target.to_owned(), code.to_owned());
+        async move {
+            let caller = if code == "TARGET_NOT_FOUND" {
+                user()
+            } else {
+                klapz_core::testing::owner()
+            };
+            let data = run(
+                schema,
+                caller,
+                RUN,
+                json!({ "input": { "targetId": target } }),
+            )
+            .await;
+            assert_eq!(
+                data["runMediaTasks"],
+                json!({
+                    "clientMutationId": null,
+                    "queuedFileCount": 0,
+                    "userErrors": [{ "field": ["input", "targetId"], "code": code }],
+                })
+            );
+        }
+    };
+    // Viewed, not administered; then no item, and no music.
+    refused(&library(27), "TARGET_NOT_FOUND").await;
+    refused(&GlobalId::encode("Item", 5), "TARGET_NOT_FOUND").await;
+    refused(&library(29), "UNSUPPORTED_KIND").await;
+    assert_eq!(scans.requested.lock().unwrap().len(), 2);
 }

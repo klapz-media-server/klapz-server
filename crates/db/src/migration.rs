@@ -57,6 +57,8 @@ mod m0052_canonical_languages;
 mod m0053_oauth_grant;
 mod m0054_chapter_title;
 mod m0055_marker_detection;
+mod m0056_requested_task;
+mod m0057_setting_value_text;
 
 use sea_orm_migration::prelude::*;
 
@@ -121,6 +123,8 @@ impl MigratorTrait for Migrator {
             Box::new(m0053_oauth_grant::Migration),
             Box::new(m0054_chapter_title::Migration),
             Box::new(m0055_marker_detection::Migration),
+            Box::new(m0056_requested_task::Migration),
+            Box::new(m0057_setting_value_text::Migration),
         ]
     }
 }

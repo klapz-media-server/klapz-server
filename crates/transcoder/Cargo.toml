@@ -6,6 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+# Extracting subtitles: the one engine that reads a subtitle's content out of a file.
+klapz-scanner = { workspace = true, features = ["engine"] }
 image.workspace = true
 reqwest.workspace = true
 sha2.workspace = true

@@ -816,6 +816,20 @@ impl Mutation {
         crate::settings::update_library_settings(context, input).await
     }
 
+    /// Queues work on the files of a library, a film, an episode, a season or a series —
+    /// their headers read again, their packets measured, their subtitles extracted, their
+    /// seeking thumbnails made — ahead of the rest of the queue and whatever the settings
+    /// that turn that work on say. Each file's work is an `activities` entry while it runs.
+    /// For the library's admins and the owners.
+    async fn run_media_tasks(
+        &self,
+        context: &Context<'_>,
+        #[graphql(desc = "What to work on, and what to do.")]
+        input: crate::activity::RunMediaTasksInput,
+    ) -> Result<crate::activity::RunMediaTasksPayload> {
+        crate::activity::run_media_tasks(context, input).await
+    }
+
     /// Asks for the intros or credits of a film, an episode, a season or a series to be
     /// found again, in the background: what failed is tried again, and with `force` what was
     /// found already, a marker set by hand aside. For the library's admins and the owners,

@@ -221,6 +221,260 @@
           "possibleTypes": null
         },
         {
+          "kind": "OBJECT",
+          "name": "Activity",
+          "description": null,
+          "fields": [
+            {
+              "name": "id",
+              "description": "Globally unique, opaque identifier. It names this run of the work alone: the same work\ndone again is another activity.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "ID",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "kind",
+              "description": "What is being done.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "ENUM",
+                  "name": "ActivityKind",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "library",
+              "description": "The library of the file.",
+              "args": [],
+              "type": {
+                "kind": "OBJECT",
+                "name": "Library",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "file",
+              "description": "The file worked on. Null once it is gone from the library.",
+              "args": [],
+              "type": {
+                "kind": "OBJECT",
+                "name": "MediaFile",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "item",
+              "description": "The film or episode the file is a version of. Null once it is gone from the library.",
+              "args": [],
+              "type": {
+                "kind": "INTERFACE",
+                "name": "Item",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "startedAt",
+              "description": "When the work started.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "DateTime",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "inputFields": null,
+          "interfaces": [
+            {
+              "kind": "INTERFACE",
+              "name": "Node",
+              "ofType": null
+            }
+          ],
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
+          "kind": "OBJECT",
+          "name": "ActivityConnection",
+          "description": null,
+          "fields": [
+            {
+              "name": "pageInfo",
+              "description": "Information to aid in pagination.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "OBJECT",
+                  "name": "PageInfo",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "edges",
+              "description": "A list of edges.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "LIST",
+                  "name": null,
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "OBJECT",
+                      "name": "ActivityEdge",
+                      "ofType": null
+                    }
+                  }
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "nodes",
+              "description": "A list of nodes.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "LIST",
+                  "name": null,
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "OBJECT",
+                      "name": "Activity",
+                      "ofType": null
+                    }
+                  }
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "inputFields": null,
+          "interfaces": [],
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
+          "kind": "OBJECT",
+          "name": "ActivityEdge",
+          "description": "An edge in a connection.",
+          "fields": [
+            {
+              "name": "node",
+              "description": "The item at the end of the edge",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "OBJECT",
+                  "name": "Activity",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "cursor",
+              "description": "A cursor for use in pagination",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "inputFields": null,
+          "interfaces": [],
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
+          "kind": "ENUM",
+          "name": "ActivityKind",
+          "description": "What an activity does to its file.",
+          "fields": null,
+          "inputFields": null,
+          "interfaces": null,
+          "enumValues": [
+            {
+              "name": "MEDIA_ANALYSIS",
+              "description": "Reading the file's headers: its tracks, codecs, declared durations and chapters. Every\nfile a scan finds, and a file a player is about to play.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "DEEP_ANALYSIS",
+              "description": "Measuring rates and duration over every packet of the file, which reads it whole.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "SUBTITLE_EXTRACTION",
+              "description": "Extracting the file's embedded subtitle tracks to files of their own.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "PREVIEW_THUMBNAILS",
+              "description": "Making the thumbnails a player shows while seeking (a BIF).",
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "possibleTypes": null
+        },
+        {
           "kind": "INPUT_OBJECT",
           "name": "AddMarkerInput",
           "description": "A marker to add to an item.",
@@ -17651,6 +17905,18 @@
               "deprecationReason": null
             },
             {
+              "name": "previewThumbnails",
+              "description": "The thumbnails a player shows while seeking, once the analysis made them (the\n`PREVIEW_THUMBNAILS` activity). Null until then, and for a file without video.",
+              "args": [],
+              "type": {
+                "kind": "OBJECT",
+                "name": "PreviewThumbnails",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
               "name": "hasThumbnail",
               "description": "Whether the file embeds a cover image.",
               "args": [],
@@ -18028,7 +18294,7 @@
             },
             {
               "name": "isExternal",
-              "description": "Whether the track lives in a separate file next to the media rather than inside it.",
+              "description": "Whether the track lives in a separate file rather than inside the media: a sidecar next\nto it, or a translation.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -18038,6 +18304,18 @@
                   "name": "Boolean",
                   "ofType": null
                 }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "translation",
+              "description": "Set on a subtitle a language model translates from another of the file's: offered in\nevery language an owner allows (`subtitles.translation.*` settings), made the first time\nit is read, kept from then on. Read it at `/subtitles/{id}.{srt|vtt|ass}?token=…`, as any\nsubtitle, or name it to `startStream`.",
+              "args": [],
+              "type": {
+                "kind": "OBJECT",
+                "name": "SubtitleTranslation",
+                "ofType": null
               },
               "isDeprecated": false,
               "deprecationReason": null
@@ -20897,6 +21175,37 @@
               "deprecationReason": null
             },
             {
+              "name": "runMediaTasks",
+              "description": "Queues work on the files of a library, a film, an episode, a season or a series —\ntheir headers read again, their packets measured, their subtitles extracted, their\nseeking thumbnails made — ahead of the rest of the queue and whatever the settings\nthat turn that work on say. Each file's work is an `activities` entry while it runs.\nFor the library's admins and the owners.",
+              "args": [
+                {
+                  "name": "input",
+                  "description": "What to work on, and what to do.",
+                  "type": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "INPUT_OBJECT",
+                      "name": "RunMediaTasksInput",
+                      "ofType": null
+                    }
+                  },
+                  "defaultValue": null
+                }
+              ],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "OBJECT",
+                  "name": "RunMediaTasksPayload",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
               "name": "detectMarkers",
               "description": "Asks for the intros or credits of a film, an episode, a season or a series to be\nfound again, in the background: what failed is tried again, and with `force` what was\nfound already, a marker set by hand aside. For the library's admins and the owners,\nwhile the library's `markers.*.enabled` setting allows it (its own, else the server's).",
               "args": [
@@ -22643,6 +22952,11 @@
             {
               "kind": "OBJECT",
               "name": "Extra",
+              "ofType": null
+            },
+            {
+              "kind": "OBJECT",
+              "name": "Activity",
               "ofType": null
             }
           ]
@@ -25325,6 +25639,65 @@
         },
         {
           "kind": "OBJECT",
+          "name": "PreviewThumbnails",
+          "description": null,
+          "fields": [
+            {
+              "name": "url",
+              "description": "Where they are served: `{url}/{milliseconds}` answers the JPEG shown nearest that time\nin the file, at most 320×240. Every copy of a file shares them, and an address never\nchanges what it answers, so a client may cache one for good.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "intervalMs",
+              "description": "How far apart they are meant to be, in milliseconds: no finer step finds another\npicture. Drawn from key frames only (`analysis.preview_thumbnails_key_frames_only`),\neach is at its key frame's time, closer or further apart where those are.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "Int",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "count",
+              "description": "How many there are. A time past the last answers the last.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "Int",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "inputFields": null,
+          "interfaces": [],
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
+          "kind": "OBJECT",
           "name": "Query",
           "description": null,
           "fields": [
@@ -26020,6 +26393,63 @@
                 "ofType": {
                   "kind": "OBJECT",
                   "name": "PlaybackSessionConnection",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "activities",
+              "description": "What the server is doing to files in the background — reading their headers,\nmeasuring their packets, extracting their subtitles, making their seeking thumbnails —\noldest first. A library's admins and the owners see those of its files; anyone else\nsees none. Each is listed while its work runs, and gone once it ends.",
+              "args": [
+                {
+                  "name": "after",
+                  "description": "Return activities after this cursor.",
+                  "type": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  },
+                  "defaultValue": null
+                },
+                {
+                  "name": "before",
+                  "description": "Return activities before this cursor.",
+                  "type": {
+                    "kind": "SCALAR",
+                    "name": "String",
+                    "ofType": null
+                  },
+                  "defaultValue": null
+                },
+                {
+                  "name": "first",
+                  "description": "Return at most this many activities from the start of the range.",
+                  "type": {
+                    "kind": "SCALAR",
+                    "name": "Int",
+                    "ofType": null
+                  },
+                  "defaultValue": null
+                },
+                {
+                  "name": "last",
+                  "description": "Return at most this many activities from the end of the range.",
+                  "type": {
+                    "kind": "SCALAR",
+                    "name": "Int",
+                    "ofType": null
+                  },
+                  "defaultValue": null
+                }
+              ],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "OBJECT",
+                  "name": "ActivityConnection",
                   "ofType": null
                 }
               },
@@ -28066,6 +28496,212 @@
         },
         {
           "kind": "ENUM",
+          "name": "RunMediaTasksErrorCode",
+          "description": "Why `runMediaTasks` was refused.",
+          "fields": null,
+          "inputFields": null,
+          "interfaces": null,
+          "enumValues": [
+            {
+              "name": "TARGET_NOT_FOUND",
+              "description": "No library or item the caller administers has this id.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "UNSUPPORTED_KIND",
+              "description": "The library is of a kind whose files this server does not read: music, photos.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "possibleTypes": null
+        },
+        {
+          "kind": "INPUT_OBJECT",
+          "name": "RunMediaTasksInput",
+          "description": "Work to do on files, now rather than when the queue comes to it.",
+          "fields": null,
+          "inputFields": [
+            {
+              "name": "clientMutationId",
+              "description": "Echoed back in the payload, for the client to match the two.",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "defaultValue": null
+            },
+            {
+              "name": "targetId",
+              "description": "A library, as returned in `Library.id`, for every file of it; or a film, an episode, a\nseason or a series, as returned in its `id`, for its files or those of its episodes.\nThe caller must be an admin of the library or an owner.",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "ID",
+                  "ofType": null
+                }
+              },
+              "defaultValue": null
+            },
+            {
+              "name": "kinds",
+              "description": "What to do to each file; `MEDIA_ANALYSIS` when absent. Reading a file's headers again\nqueues what they call for, as a scan does: its packets, subtitles and thumbnails, where\nthe library's settings turn them on.",
+              "type": {
+                "kind": "LIST",
+                "name": null,
+                "ofType": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "ENUM",
+                    "name": "ActivityKind",
+                    "ofType": null
+                  }
+                }
+              },
+              "defaultValue": null
+            }
+          ],
+          "interfaces": null,
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
+          "kind": "OBJECT",
+          "name": "RunMediaTasksPayload",
+          "description": "What `runMediaTasks` did.",
+          "fields": [
+            {
+              "name": "clientMutationId",
+              "description": "As given in the input.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "queuedFileCount",
+              "description": "How many files the work was queued on. Each becomes an activity when its turn comes,\nbefore any work of its kind nobody asked for, whether or not the library's settings\nturn that kind on. What is already extracted for a file's content is not made again.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "Int",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "userErrors",
+              "description": "Why the request was refused. Empty on success.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "LIST",
+                  "name": null,
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "OBJECT",
+                      "name": "RunMediaTasksUserError",
+                      "ofType": null
+                    }
+                  }
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "inputFields": null,
+          "interfaces": [],
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
+          "kind": "OBJECT",
+          "name": "RunMediaTasksUserError",
+          "description": "A request `runMediaTasks` refused, and where in the input the reason lies.",
+          "fields": [
+            {
+              "name": "field",
+              "description": "The path to the input field at fault.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "LIST",
+                  "name": null,
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "SCALAR",
+                      "name": "String",
+                      "ofType": null
+                    }
+                  }
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "message",
+              "description": "What went wrong, for a person to read.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "code",
+              "description": "What went wrong, for a program to branch on.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "ENUM",
+                  "name": "RunMediaTasksErrorCode",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "inputFields": null,
+          "interfaces": [],
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
+          "kind": "ENUM",
           "name": "Scan",
           "description": "Whether a picture is drawn whole or in alternating fields.",
           "fields": null,
@@ -29393,6 +30029,45 @@
               },
               "isDeprecated": false,
               "deprecationReason": null
+            },
+            {
+              "name": "subtitleTranslationModels",
+              "description": "The models a provider of subtitle translation offers, as its API lists them, for an\nowner choosing `subtitles.translation.model`: asked with the key and address set when it\nis the provider set. For the server's owners only.",
+              "args": [
+                {
+                  "name": "provider",
+                  "description": "One of `subtitles.translation.provider`'s choices: `openai`.",
+                  "type": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "SCALAR",
+                      "name": "String",
+                      "ofType": null
+                    }
+                  },
+                  "defaultValue": null
+                }
+              ],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "LIST",
+                  "name": null,
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "SCALAR",
+                      "name": "String",
+                      "ofType": null
+                    }
+                  }
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
             }
           ],
           "inputFields": null,
@@ -29535,7 +30210,7 @@
             },
             {
               "name": "value",
-              "description": "The value in force, in its canonical form: a choice as listed, a number in decimal,\n`true` or `false`; empty for none where the kind allows it.",
+              "description": "The value in force, in its canonical form: a choice as listed, a number in decimal,\n`true` or `false`, languages each once in the order of `choices`; empty for none where\nthe kind allows it. Always empty for a `SECRET`.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -29567,7 +30242,7 @@
             },
             {
               "name": "isDefault",
-              "description": "Whether no owner chose a value, the default being in force. A value an owner chose is\nkept even when it equals the default.",
+              "description": "Whether no owner chose a value, the default being in force. A value an owner chose is\nkept even when it equals the default. A `SECRET` the server can no longer decrypt, its\n`KLAPZ_SETTINGS_KEY` changed since, counts as none.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -29583,7 +30258,7 @@
             },
             {
               "name": "choices",
-              "description": "The words a `CHOICE` takes, in the order the server lists them. Null for another kind.",
+              "description": "The words a `CHOICE` takes, in the order the server lists them; the language codes a\n`LANGUAGES` takes. Null for another kind.",
               "args": [],
               "type": {
                 "kind": "LIST",
@@ -29597,6 +30272,18 @@
                     "ofType": null
                   }
                 }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "maxLength",
+              "description": "The most characters a `TEXT` takes. Null for another kind.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "Int",
+                "ofType": null
               },
               "isDeprecated": false,
               "deprecationReason": null
@@ -29651,7 +30338,7 @@
             },
             {
               "name": "optional",
-              "description": "Whether it takes the empty value, for none: an `ADDRESS` always, an `INTEGER` such as\n`transcoder.h264.crf` when declared so, and some `DECIMAL`s.",
+              "description": "Whether it takes the empty value, for none: an `ADDRESS`, `LANGUAGES`, `TEXT` and\n`SECRET` always (an empty secret is forgotten), an `INTEGER` such as\n`transcoder.h264.crf` when declared so, and some `DECIMAL`s.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -29872,6 +30559,12 @@
               "description": "No library has this id.",
               "isDeprecated": false,
               "deprecationReason": null
+            },
+            {
+              "name": "NO_SETTINGS_KEY",
+              "description": "A `SECRET` was given, and the server has no `KLAPZ_SETTINGS_KEY` to encrypt it with.",
+              "isDeprecated": false,
+              "deprecationReason": null
             }
           ],
           "possibleTypes": null
@@ -29946,6 +30639,24 @@
             {
               "name": "ADDRESS",
               "description": "An address clients can be sent to: `http` or `https`, a host, perhaps a port, nothing\nafter; in lower case. Empty for none.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "LANGUAGES",
+              "description": "ISO 639-1 codes of languages subtitles are translated into, among `choices`, separated\nby commas: `fr,es`, each once, in the order `choices` lists them. Empty for none.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "TEXT",
+              "description": "Free text on one line, `maxLength` characters at most. Empty for none.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "SECRET",
+              "description": "Text on one line that is written and never read back: encrypted at rest, its `value`\nalways empty, `isDefault` telling whether one is set. Empty or null to forget it.",
               "isDeprecated": false,
               "deprecationReason": null
             }
@@ -33966,6 +34677,61 @@
               "deprecationReason": null
             }
           ],
+          "possibleTypes": null
+        },
+        {
+          "kind": "OBJECT",
+          "name": "SubtitleTranslation",
+          "description": null,
+          "fields": [
+            {
+              "name": "language",
+              "description": "The language it is translated into, ISO 639-1: `fr`.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "languageName",
+              "description": "The language's name in English: `French`.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "source",
+              "description": "The subtitle of the same file it is translated from.",
+              "args": [],
+              "type": {
+                "kind": "OBJECT",
+                "name": "MediaStream",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "inputFields": null,
+          "interfaces": [],
+          "enumValues": null,
           "possibleTypes": null
         },
         {

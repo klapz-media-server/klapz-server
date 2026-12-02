@@ -10,6 +10,7 @@
 
 pub mod access;
 pub mod account;
+pub mod activity;
 pub mod artwork;
 pub mod backdrop;
 pub mod chapter;
@@ -50,6 +51,7 @@ pub mod stated;
 pub mod stream;
 pub mod tag;
 pub mod theme;
+pub mod translation;
 pub mod user_rating;
 pub mod watch;
 

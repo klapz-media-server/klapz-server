@@ -42,6 +42,7 @@ pub mod source_metadata;
 pub mod stream;
 pub mod teletext;
 pub mod tracks;
+pub mod translation;
 pub mod user_rating;
 pub mod watch;
 

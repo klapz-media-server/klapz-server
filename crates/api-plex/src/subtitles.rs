@@ -4,6 +4,10 @@
 //!
 //! Measured on the reference's test libraries, with sidecars put beside a film and taken away:
 //!
+//! - `GET` of a language model's translation, which only this server lists, answers `307` to
+//!   the server's own `/subtitles/{id}.{ext}`, in the format its extension names (`srt`
+//!   without one), the request's Plex token as its `token`: its lines come as they are
+//!   translated, which can take longer than a request waits.
 //! - `GET` serves a sidecar's file as it is, at `/library/streams/{id}` or with an extension
 //!   that is its format, in any case (`.srt`, `.SRT`, `.` alone): another one is a `404`, and
 //!   so is an id that is no number. A track inside the media is a `501`, whatever its kind.
@@ -19,7 +23,7 @@
 
 use async_graphql::Variables;
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -80,6 +84,7 @@ query PlexSidecar($id: ID!) {
     ... on MediaStream {
       codec
       subtitle { format }
+      translation { language }
       sidecar { text }
     }
   }
@@ -95,6 +100,7 @@ struct SidecarData {
 struct SidecarTrack {
     codec: Option<String>,
     subtitle: Option<SidecarFormat>,
+    translation: Option<serde_json::Value>,
     sidecar: Option<SidecarText>,
 }
 
@@ -123,12 +129,16 @@ async fn read_stream(
     _caller: Caller,
     State(state): State<PlexState>,
     Path(segment): Path<String>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let segment = Segment::parse(&segment).ok_or(ApiError::NotFound)?;
     let variables = Variables::from_json(json!({ "id": segment.track() }));
     let data: SidecarData = gql::execute(&state.schema, SIDECAR, variables).await?;
     let track = data.node.ok_or(ApiError::NotFound)?;
+    if track.translation.is_some() {
+        return translation_address(&segment, plex_token(&headers, &uri).as_deref());
+    }
     let sidecar = track.sidecar.as_ref().ok_or(ApiError::NotImplemented)?;
     if let Some(extension) = segment.extension.filter(|extension| !extension.is_empty()) {
         if !track
@@ -140,6 +150,47 @@ async fn read_stream(
     }
     let text = sidecar.text.as_deref().ok_or(ApiError::NotFound)?;
     Ok(ranged(text.as_bytes().to_vec(), &headers))
+}
+
+/// Where a translation is read, in the format the extension names: the server's own subtitle
+/// address, opened by the Plex token the request came with (a browser signed in carries its
+/// session cookie instead).
+fn translation_address(segment: &Segment<'_>, token: Option<&str>) -> Result<Response, ApiError> {
+    let extension = match segment
+        .extension
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+        .filter(|extension| !extension.is_empty())
+    {
+        None | Some("srt") => "srt",
+        Some("vtt") => "vtt",
+        Some("ass" | "ssa") => "ass",
+        Some(_) => return Err(ApiError::NotFound),
+    };
+    let mut address = format!("/subtitles/{}.{extension}", segment.track());
+    if let Some(token) = token {
+        address.push_str("?token=");
+        address.extend(form_urlencoded::byte_serialize(token.as_bytes()));
+    }
+    let location = HeaderValue::from_str(&address).map_err(|_| ApiError::NotFound)?;
+    Ok((
+        StatusCode::TEMPORARY_REDIRECT,
+        [(header::LOCATION, location)],
+    )
+        .into_response())
+}
+
+/// The Plex token a request carries, header first, as the server's authentication reads it.
+fn plex_token(headers: &HeaderMap, uri: &Uri) -> Option<String> {
+    if let Some(token) = headers
+        .get("X-Plex-Token")
+        .and_then(|value| value.to_str().ok())
+    {
+        return Some(token.to_owned());
+    }
+    form_urlencoded::parse(uri.query()?.as_bytes())
+        .find(|(key, _)| key == "X-Plex-Token")
+        .map(|(_, value)| value.into_owned())
 }
 
 /// The body whole, or the one range a `Range` header asks for. Anything else in the header —

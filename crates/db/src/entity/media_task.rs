@@ -12,6 +12,8 @@ pub struct Model {
     pub task: i32,
     pub library_section_id: i64,
     pub queued_at: i64,
+    /// Asked for by someone: taken before the rest, whatever its kind's setting.
+    pub requested: bool,
 }
 
 /// Its headers are unread: nothing of its media is known.

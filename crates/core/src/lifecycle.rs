@@ -376,6 +376,7 @@ mod tests {
             language: None,
             bitrate: None,
             teletext_page: None,
+            translation: None,
         };
         StreamOrder {
             key: key.to_owned(),
@@ -389,6 +390,7 @@ mod tests {
                 frame_rate: None,
                 duration_ms: None,
                 dynamic_range: crate::stream::DynamicRange::Sdr,
+                content_hash: None,
                 video: track.clone(),
                 audio: track,
                 subtitles: Vec::new(),

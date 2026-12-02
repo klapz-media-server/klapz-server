@@ -3,7 +3,9 @@
 use std::path::Path;
 use tokio::process::Command;
 
-use crate::engine::{input, output_directory, probe, produced, run, seconds, ScanError, Tools};
+use crate::engine::{
+    input, output_directory, probe, produced, run, seconds, Picture, ScanError, Tools,
+};
 use crate::report::{FileRole, Produced, ProducedFile, TrackKind};
 
 /// Chapters past this get no thumbnails: a file declaring thousands is broken or hostile,
@@ -23,6 +25,7 @@ const ARTWORK_POSITIONS: [(u64, u64); 3] = [(1, 4), (1, 2), (3, 4)];
 /// [`ScanError::Unreadable`] when ffmpeg cannot decode the video.
 pub async fn artwork(tools: &Tools, path: &Path, out: &Path) -> Result<Produced, ScanError> {
     let directory = output_directory(out)?;
+    let decoder = decoder(tools, path).await?;
     let mut files = Vec::new();
     if let Some(duration) = probe::duration_ms(tools, path)
         .await?
@@ -32,8 +35,24 @@ pub async fn artwork(tools: &Tools, path: &Path, out: &Path) -> Result<Produced,
             let at_ms = duration * numerator / denominator;
             let thumb = format!("thumb{number}.jpg");
             let art = format!("art{number}.jpg");
-            frame(tools, path, at_ms, (720, 512), &directory.join(&thumb)).await?;
-            frame(tools, path, at_ms, (1280, 720), &directory.join(&art)).await?;
+            frame(
+                tools,
+                path,
+                &decoder,
+                at_ms,
+                (720, 512),
+                &directory.join(&thumb),
+            )
+            .await?;
+            frame(
+                tools,
+                path,
+                &decoder,
+                at_ms,
+                (1280, 720),
+                &directory.join(&art),
+            )
+            .await?;
             files.push(produced(&directory, thumb, FileRole::Thumb { at_ms })?);
             files.push(produced(&directory, art, FileRole::Art { at_ms })?);
         }
@@ -58,12 +77,21 @@ pub async fn chapter_thumbs(tools: &Tools, path: &Path, out: &Path) -> Result<Pr
             chapters.len()
         )));
     }
+    let decoder = decoder(tools, path).await?;
     let mut files = Vec::with_capacity(chapters.len());
     for chapter in chapters {
         let length = chapter.end_ms.saturating_sub(chapter.start_ms);
         let at_ms = chapter.start_ms + (length / 10).min(5_000);
         let name = format!("chapter{}.jpg", chapter.index);
-        frame(tools, path, at_ms, (720, 512), &directory.join(&name)).await?;
+        frame(
+            tools,
+            path,
+            &decoder,
+            at_ms,
+            (720, 512),
+            &directory.join(&name),
+        )
+        .await?;
         files.push(produced(
             &directory,
             name,
@@ -81,6 +109,7 @@ pub async fn chapter_thumbs(tools: &Tools, path: &Path, out: &Path) -> Result<Pr
 async fn frame(
     tools: &Tools,
     path: &Path,
+    decoder: &[String],
     at_ms: u64,
     (width, height): (u32, u32),
     target: &Path,
@@ -88,16 +117,9 @@ async fn frame(
     run(
         "ffmpeg",
         Command::new(&tools.ffmpeg)
-            .args([
-                "-hide_banner",
-                "-nostats",
-                "-loglevel",
-                "error",
-                "-n",
-                "-ss",
-                &seconds(at_ms),
-                "-i",
-            ])
+            .args(["-hide_banner", "-nostats", "-loglevel", "error", "-n"])
+            .args(decoder)
+            .args(["-ss", &seconds(at_ms), "-i"])
             .arg(input(path))
             .args([
                 "-map",
@@ -116,6 +138,15 @@ async fn frame(
     )
     .await?;
     Ok(())
+}
+
+/// The input options [`frame`] reads the main video with; none for a file without one, which
+/// ffmpeg then refuses as it would.
+async fn decoder(tools: &Tools, path: &Path) -> Result<Vec<String>, ScanError> {
+    Ok(Picture::of(tools, path)
+        .await?
+        .map(|picture| picture.decoder())
+        .unwrap_or_default())
 }
 
 /// Attached pictures (MP4 and Matroska covers stored as a video track) and Matroska image
