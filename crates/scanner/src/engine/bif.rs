@@ -101,8 +101,10 @@ async fn extract_and_pack(
             ),
         ),
     };
-    let filter =
-        format!("[0:V:0] {select},scale=w=320:h=240:force_original_aspect_ratio=decrease [out]");
+    let filter = format!(
+        "[0:V:0] {select},scale=w=320:h=240:force_original_aspect_ratio=decrease{} [out]",
+        picture.to_sdr()
+    );
     run(
         "ffmpeg",
         Command::new(&tools.ffmpeg)

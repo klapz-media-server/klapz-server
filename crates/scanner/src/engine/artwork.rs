@@ -25,7 +25,7 @@ const ARTWORK_POSITIONS: [(u64, u64); 3] = [(1, 4), (1, 2), (3, 4)];
 /// [`ScanError::Unreadable`] when ffmpeg cannot decode the video.
 pub async fn artwork(tools: &Tools, path: &Path, out: &Path) -> Result<Produced, ScanError> {
     let directory = output_directory(out)?;
-    let decoder = decoder(tools, path).await?;
+    let picture = Picture::of(tools, path).await?;
     let mut files = Vec::new();
     if let Some(duration) = probe::duration_ms(tools, path)
         .await?
@@ -38,7 +38,7 @@ pub async fn artwork(tools: &Tools, path: &Path, out: &Path) -> Result<Produced,
             frame(
                 tools,
                 path,
-                &decoder,
+                picture.as_ref(),
                 at_ms,
                 (720, 512),
                 &directory.join(&thumb),
@@ -47,7 +47,7 @@ pub async fn artwork(tools: &Tools, path: &Path, out: &Path) -> Result<Produced,
             frame(
                 tools,
                 path,
-                &decoder,
+                picture.as_ref(),
                 at_ms,
                 (1280, 720),
                 &directory.join(&art),
@@ -77,7 +77,7 @@ pub async fn chapter_thumbs(tools: &Tools, path: &Path, out: &Path) -> Result<Pr
             chapters.len()
         )));
     }
-    let decoder = decoder(tools, path).await?;
+    let picture = Picture::of(tools, path).await?;
     let mut files = Vec::with_capacity(chapters.len());
     for chapter in chapters {
         let length = chapter.end_ms.saturating_sub(chapter.start_ms);
@@ -86,7 +86,7 @@ pub async fn chapter_thumbs(tools: &Tools, path: &Path, out: &Path) -> Result<Pr
         frame(
             tools,
             path,
-            &decoder,
+            picture.as_ref(),
             at_ms,
             (720, 512),
             &directory.join(&name),
@@ -104,12 +104,13 @@ pub async fn chapter_thumbs(tools: &Tools, path: &Path, out: &Path) -> Result<Pr
     Ok(Produced { files })
 }
 
-/// One frame of the main video at `at_ms`, fitted inside `box_size`. The seek lands on the key
-/// frame before and decodes forward, so the frame is the exact one.
+/// One frame of the main video at `at_ms`, fitted inside `box_size`, drawn as SDR. The seek
+/// lands on the key frame before and decodes forward, so the frame is the exact one. Without a
+/// `picture`, ffmpeg refuses the file as it would.
 async fn frame(
     tools: &Tools,
     path: &Path,
-    decoder: &[String],
+    picture: Option<&Picture>,
     at_ms: u64,
     (width, height): (u32, u32),
     target: &Path,
@@ -118,7 +119,7 @@ async fn frame(
         "ffmpeg",
         Command::new(&tools.ffmpeg)
             .args(["-hide_banner", "-nostats", "-loglevel", "error", "-n"])
-            .args(decoder)
+            .args(picture.map(Picture::decoder).unwrap_or_default())
             .args(["-ss", &seconds(at_ms), "-i"])
             .arg(input(path))
             .args([
@@ -129,7 +130,8 @@ async fn frame(
                 "-vf",
                 // Fitted, never enlarged: a small source gives a small picture.
                 &format!(
-                    "scale=w='min(iw,{width})':h='min(ih,{height})':force_original_aspect_ratio=decrease"
+                    "scale=w='min(iw,{width})':h='min(ih,{height})':force_original_aspect_ratio=decrease{}",
+                    picture.map_or("", Picture::to_sdr)
                 ),
                 "-q:v",
                 "3",
@@ -138,15 +140,6 @@ async fn frame(
     )
     .await?;
     Ok(())
-}
-
-/// The input options [`frame`] reads the main video with; none for a file without one, which
-/// ffmpeg then refuses as it would.
-async fn decoder(tools: &Tools, path: &Path) -> Result<Vec<String>, ScanError> {
-    Ok(Picture::of(tools, path)
-        .await?
-        .map(|picture| picture.decoder())
-        .unwrap_or_default())
 }
 
 /// Attached pictures (MP4 and Matroska covers stored as a video track) and Matroska image
