@@ -45,6 +45,9 @@ paths:
   refused meanwhile.
 - A chunk whose process ended is refused after 5 s (not at once, so players don't spin); a
   running process keeps 20 s; an unknown or stopped session is `404` at once.
+- **A copy's DASH codecs are the transcoder's** (read from the manifest it writes). Written
+  empty, the copy is left out beside encodes (players drop a representation they cannot name)
+  and logged; HEVC from Matroska needs klapz-ffmpeg's hvcC codec string.
 - Quality follows a fixed ladder of sizes and bitrates measured on the reference; adaptive rules
   live in `transcoder::adapt` (see `docs/plex/spec-gaps.md`). A fallback is always `NO_FALLBACK`.
 - `transcoder.h264.preset` and `transcoder.h264.crf` are read at every start (`settings`), passed
