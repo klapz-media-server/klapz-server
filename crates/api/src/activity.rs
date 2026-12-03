@@ -1,12 +1,13 @@
 //! What the server is doing in the background, on the official API: the files whose headers
 //! are being read, whose packets are being measured, whose subtitles are being extracted and
-//! whose seeking thumbnails are being made.
+//! whose seeking thumbnails are being made, and the films and series being matched.
 //!
 //! A library's admins and the owners also ask for that work, `runMediaTasks`: on a film, an
 //! episode, every episode of a season or a series, or a whole library.
 //!
 //! An activity is listed while its work runs and gone the moment it ends, whatever its end. A
-//! library's admins and the server's owners see those of its files; anyone else sees none, as
+//! library's admins and the server's owners see those of its files and items; anyone else
+//! sees none, as
 //! a reader is not told why a library is not read either (`LibraryAnalysis.failure`).
 
 // Resolvers are `async` even when they only read a field: async-graphql requires that shape,
@@ -16,7 +17,7 @@
 use async_graphql::connection::{query, Connection, Edge, EmptyFields};
 use async_graphql::{Context, Enum, InputObject, Object, Result, SimpleObject, ID};
 use klapz_core::page::{Bound, Cursor};
-use klapz_core::scan::{Activity, ActivityId, MediaTask, TaskScope};
+use klapz_core::scan::{Activity, ActivityId, ActivityWork, MediaTask, TaskScope};
 use klapz_core::RatingKey;
 
 use crate::cursor::OpaqueCursor;
@@ -29,7 +30,7 @@ use crate::DateTime;
 
 pub const ACTIVITY_TYPE: &str = "Activity";
 
-/// What an activity does to its file.
+/// What an activity does: to a file, or to a film or a series.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 #[graphql(name = "ActivityKind")]
 pub enum ActivityKindType {
@@ -42,6 +43,11 @@ pub enum ActivityKindType {
     SubtitleExtraction,
     /// Making the thumbnails a player shows while seeking (a BIF).
     PreviewThumbnails,
+    /// Matching a film or a series against its library's metadata provider, its seasons and
+    /// episodes with it: searching it, fetching its record, downloading its images. What a
+    /// scan finds without a record is matched once the scan has listed it, as many at once as
+    /// the `matching.concurrency` setting says. Not done on files: `runMediaTasks` refuses it.
+    MetadataMatching,
 }
 
 impl From<MediaTask> for ActivityKindType {
@@ -55,18 +61,20 @@ impl From<MediaTask> for ActivityKindType {
     }
 }
 
-impl From<ActivityKindType> for MediaTask {
-    fn from(kind: ActivityKindType) -> Self {
-        match kind {
-            ActivityKindType::MediaAnalysis => Self::Headers,
-            ActivityKindType::DeepAnalysis => Self::Packets,
-            ActivityKindType::SubtitleExtraction => Self::Subtitles,
-            ActivityKindType::PreviewThumbnails => Self::PreviewThumbnails,
+impl ActivityKindType {
+    /// The task on files this kind names, when it names one.
+    fn media_task(self) -> Option<MediaTask> {
+        match self {
+            Self::MediaAnalysis => Some(MediaTask::Headers),
+            Self::DeepAnalysis => Some(MediaTask::Packets),
+            Self::SubtitleExtraction => Some(MediaTask::Subtitles),
+            Self::PreviewThumbnails => Some(MediaTask::PreviewThumbnails),
+            Self::MetadataMatching => None,
         }
     }
 }
 
-/// Work the server is doing on a file, in the background.
+/// Work the server is doing in the background, on a file or on a film or a series.
 #[derive(Debug, Clone)]
 pub struct ActivityObject(pub Activity);
 
@@ -81,30 +89,44 @@ impl ActivityObject {
 
     /// What is being done.
     async fn kind(&self) -> ActivityKindType {
-        self.0.task.into()
+        match self.0.work {
+            ActivityWork::File { task, .. } => task.into(),
+            ActivityWork::Matching { .. } => ActivityKindType::MetadataMatching,
+        }
     }
 
-    /// The library of the file.
+    /// The library of the file or the item.
     async fn library(&self, context: &Context<'_>) -> Result<Option<Library>> {
         crate::schema::load_library(context, self.0.section).await
     }
 
-    /// The file worked on. Null once it is gone from the library.
+    /// The file worked on. Null once it is gone from the library, and for work on an item,
+    /// `METADATA_MATCHING`.
     async fn file(&self, context: &Context<'_>) -> Result<Option<File>> {
-        Ok(crate::schema::readable_file(context, self.0.part)
-            .await?
-            .map(File))
+        let ActivityWork::File { part, .. } = self.0.work else {
+            return Ok(None);
+        };
+        Ok(crate::schema::readable_file(context, part).await?.map(File))
     }
 
-    /// The film or episode the file is a version of. Null once it is gone from the library.
+    /// The film or episode the file is a version of, or the film or series being matched.
+    /// Null once it is gone from the library.
     async fn item(&self, context: &Context<'_>) -> Result<Option<Item>> {
-        let Some(file) = crate::schema::readable_file(context, self.0.part).await? else {
-            return Ok(None);
+        let item = match self.0.work {
+            ActivityWork::Matching { item } => item,
+            ActivityWork::File { part, .. } => {
+                let Some(file) = crate::schema::readable_file(context, part).await? else {
+                    return Ok(None);
+                };
+                let Some(version) =
+                    crate::schema::readable_version(context, file.version_id).await?
+                else {
+                    return Ok(None);
+                };
+                version.item_id
+            }
         };
-        let Some(version) = crate::schema::readable_version(context, file.version_id).await? else {
-            return Ok(None);
-        };
-        Ok(crate::schema::readable_item(context, version.item_id)
+        Ok(crate::schema::readable_item(context, item)
             .await?
             .map(Item::from_domain))
     }
@@ -118,7 +140,7 @@ impl ActivityObject {
 pub type ActivityConnection = Connection<OpaqueCursor, ActivityObject, EmptyFields, EmptyFields>;
 
 /// The activities the caller administers, oldest first, each kind of work as many at once as
-/// its `analysis.concurrency.*` setting lets run.
+/// its `analysis.concurrency.*` or `matching.concurrency` setting lets run.
 pub(crate) async fn activities(
     context: &Context<'_>,
     after: Option<String>,
@@ -196,6 +218,8 @@ pub enum RunMediaTasksErrorCode {
     TargetNotFound,
     /// The library is of a kind whose files this server does not read: music, photos.
     UnsupportedKind,
+    /// A kind of work that is not done on files was asked for: `METADATA_MATCHING`.
+    NotAFileTask,
 }
 
 /// A request `runMediaTasks` refused, and where in the input the reason lies.
@@ -211,14 +235,18 @@ pub struct RunMediaTasksUserError {
 
 impl RunMediaTasksUserError {
     fn new(code: RunMediaTasksErrorCode) -> Self {
-        let message = match code {
-            RunMediaTasksErrorCode::TargetNotFound => "no such library or item",
+        let (message, field) = match code {
+            RunMediaTasksErrorCode::TargetNotFound => ("no such library or item", "targetId"),
             RunMediaTasksErrorCode::UnsupportedKind => {
-                "this server does not read this library's files"
+                ("this server does not read this library's files", "targetId")
             }
+            RunMediaTasksErrorCode::NotAFileTask => (
+                "matching is not done on files: it follows each scan, and matchItem matches one item",
+                "kinds",
+            ),
         };
         Self {
-            field: vec!["input".to_owned(), "targetId".to_owned()],
+            field: vec!["input".to_owned(), field.to_owned()],
             message: message.to_owned(),
             code,
         }
@@ -236,7 +264,7 @@ pub struct RunMediaTasksInput {
     pub target_id: ID,
     /// What to do to each file; `MEDIA_ANALYSIS` when absent. Reading a file's headers again
     /// queues what they call for, as a scan does: its packets, subtitles and thumbnails, where
-    /// the library's settings turn them on.
+    /// the library's settings turn them on. `METADATA_MATCHING` is refused.
     pub kinds: Option<Vec<ActivityKindType>>,
 }
 
@@ -257,23 +285,25 @@ pub(crate) async fn run_media_tasks(
     context: &Context<'_>,
     input: RunMediaTasksInput,
 ) -> Result<RunMediaTasksPayload> {
+    let refused = |code| RunMediaTasksPayload {
+        client_mutation_id: input.client_mutation_id.clone(),
+        queued_file_count: 0,
+        user_errors: vec![RunMediaTasksUserError::new(code)],
+    };
     let scope = match target(context, &input.target_id).await? {
         Ok(scope) => scope,
-        Err(code) => {
-            return Ok(RunMediaTasksPayload {
-                client_mutation_id: input.client_mutation_id,
-                queued_file_count: 0,
-                user_errors: vec![RunMediaTasksUserError::new(code)],
-            })
-        }
+        Err(code) => return Ok(refused(code)),
     };
-    let mut tasks: Vec<MediaTask> = input
+    let Some(mut tasks) = input
         .kinds
         .as_deref()
         .unwrap_or(&[ActivityKindType::MediaAnalysis])
         .iter()
-        .map(|kind| MediaTask::from(*kind))
-        .collect();
+        .map(|kind| kind.media_task())
+        .collect::<Option<Vec<MediaTask>>>()
+    else {
+        return Ok(refused(RunMediaTasksErrorCode::NotAFileTask));
+    };
     tasks.sort();
     tasks.dedup();
     let files = context

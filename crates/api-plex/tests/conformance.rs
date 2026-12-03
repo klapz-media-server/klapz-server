@@ -2622,19 +2622,35 @@ fn busy_app() -> axum::Router {
     busy_app_over(std::sync::Arc::default())
 }
 
-/// The server reading a file's headers and making the seeking thumbnails of another.
+/// The server reading a file's headers, making the seeking thumbnails of another and matching
+/// a film.
 fn busy_app_over(scans: std::sync::Arc<klapz_core::testing::RecordedScans>) -> axum::Router {
-    use klapz_core::scan::{Activity, ActivityId, MediaTask};
+    use klapz_core::scan::{Activity, ActivityId, ActivityWork, MediaTask};
     *scans.activities.lock().unwrap() =
         [(12, MediaTask::Headers), (15, MediaTask::PreviewThumbnails)]
-            .map(|(id, task)| Activity {
+            .map(|(id, task)| {
+                (
+                    id,
+                    ActivityWork::File {
+                        task,
+                        part: klapz_core::PartId::new(id),
+                    },
+                )
+            })
+            .into_iter()
+            .chain([(
+                20,
+                ActivityWork::Matching {
+                    item: klapz_core::RatingKey::new(20),
+                },
+            )])
+            .map(|(id, work)| Activity {
                 id: ActivityId::new(id),
-                task,
                 section: SectionId::new(4),
-                part: klapz_core::PartId::new(id),
+                work,
                 started_at: 0,
             })
-            .to_vec();
+            .collect();
     let library = InMemoryLibrary::new(vec![section_with_uuid(
         4,
         SectionKind::Movie,
@@ -2675,9 +2691,10 @@ async fn activities_list_the_work_under_way_under_the_types_plex_web_shows() {
     };
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&body).unwrap(),
-        serde_json::json!({ "MediaContainer": { "size": 2, "Activity": [
+        serde_json::json!({ "MediaContainer": { "size": 3, "Activity": [
             activity("12", "library.update.item.metadata", "Analyzing Media"),
             activity("15", "media.generate.bif", "Generating video preview thumbnails"),
+            activity("20", "library.update.item.metadata", "Updating Metadata"),
         ] } })
     );
 
@@ -2760,6 +2777,10 @@ async fn the_notification_socket_announces_each_activity_as_it_starts_and_ends()
     assert_eq!(
         next_activity(&mut socket).await,
         ("started".to_owned(), "15".to_owned())
+    );
+    assert_eq!(
+        next_activity(&mut socket).await,
+        ("started".to_owned(), "20".to_owned())
     );
 
     scans

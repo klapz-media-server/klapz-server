@@ -1593,7 +1593,7 @@ fn films_user(role: klapz_core::access::LibraryRole, query: &str) -> async_graph
 #[tokio::test]
 async fn work_on_a_file_is_listed_to_its_librarys_admins_while_it_runs() {
     use klapz_core::access::LibraryRole;
-    use klapz_core::scan::{Activity, ActivityId, MediaTask};
+    use klapz_core::scan::{Activity, ActivityId, ActivityWork, MediaTask};
     let scans = Arc::new(klapz_core::testing::RecordedScans::default());
     *scans.activities.lock().unwrap() = [
         (3, MediaTask::Headers),
@@ -1602,13 +1602,15 @@ async fn work_on_a_file_is_listed_to_its_librarys_admins_while_it_runs() {
     ]
     .map(|(id, task)| Activity {
         id: ActivityId::new(id),
-        task,
         section: SectionId::new(4),
-        part: klapz_core::PartId::new(910),
+        work: ActivityWork::File {
+            task,
+            part: klapz_core::PartId::new(910),
+        },
         started_at: 1_800_000_000,
     })
     .to_vec();
-    let schema = unread_soul(Arc::default(), scans);
+    let schema = unread_soul(Arc::default(), Arc::clone(&scans));
     let query = r"{ activities(first: 2) {
         edges { node { kind startedAt library { title } file { filename } item { title } } }
         pageInfo { hasNextPage endCursor }
@@ -1645,6 +1647,28 @@ async fn work_on_a_file_is_listed_to_its_librarys_admins_while_it_runs() {
     let last = &rest["activities"]["edges"][0]["node"];
     assert_eq!(last["kind"], "PREVIEW_THUMBNAILS");
     assert_eq!(last["id"], GlobalId::encode("Activity", 8));
+
+    // Matching works on the film itself: it names no file.
+    scans.activities.lock().unwrap().push(Activity {
+        id: ActivityId::new(9),
+        section: SectionId::new(4),
+        work: ActivityWork::Matching {
+            item: RatingKey::new(577_986),
+        },
+        started_at: 1_800_000_000,
+    });
+    let matching = schema
+        .execute(films_user(
+            LibraryRole::Admin,
+            "{ activities(last: 1) { edges { node { kind file { filename } item { title } } } } }",
+        ))
+        .await;
+    assert!(matching.errors.is_empty(), "{:?}", matching.errors);
+    let matching = serde_json::to_value(matching.data).unwrap();
+    assert_eq!(
+        matching["activities"]["edges"][0]["node"],
+        serde_json::json!({ "kind": "METADATA_MATCHING", "file": null, "item": { "title": "Soul" } })
+    );
 
     let refetch = format!(
         r#"{{ node(id: "{}") {{ ... on Activity {{ kind }} }} }}"#,
@@ -1687,6 +1711,17 @@ async fn work_is_queued_on_an_items_files_by_its_librarys_admins() {
     assert_eq!(
         serde_json::to_value(refused.data).unwrap()["runMediaTasks"]["userErrors"][0]["code"],
         "TARGET_NOT_FOUND"
+    );
+    let matching = schema
+        .execute(films_user(
+            LibraryRole::Admin,
+            &run.replace("DEEP_ANALYSIS", "MEDIA_ANALYSIS, METADATA_MATCHING"),
+        ))
+        .await;
+    assert_eq!(
+        serde_json::to_value(matching.data).unwrap()["runMediaTasks"]["userErrors"][0]["code"],
+        "NOT_A_FILE_TASK",
+        "matching is not done on files"
     );
     let queued = schema.execute(films_user(LibraryRole::Admin, &run)).await;
     assert!(queued.errors.is_empty(), "{:?}", queued.errors);

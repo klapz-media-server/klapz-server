@@ -1,21 +1,21 @@
 //! Storage for source records and the items they describe (`core::source_metadata`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use klapz_core::edit::ItemField;
 use klapz_core::language::{Language, LanguageTag};
 use klapz_core::metadata::{ItemKind, MetadataItem, TagKind};
 use klapz_core::source_metadata::theme::{ItemTheme, SeriesFiles, ShownTheme, ThemeSource};
 use klapz_core::source_metadata::{
-    AppliedItem, AppliedTag, ExternalId, ImageKind, ItemImage, Linked, MatchPlan, MatchTarget,
-    ProviderRating, SavedSource, SeasonTarget, ShownImage, SourceMetadataError,
-    SourceMetadataRepository, SourceRecord, Target,
+    AppliedItem, AppliedTag, Certification, ExternalId, ImageKind, ItemImage, Linked, MatchPlan,
+    MatchTarget, ProviderRating, RemoteImage, SavedSource, SeasonTarget, ShownImage,
+    SourceMetadataError, SourceMetadataRepository, SourceRecord, Target, Translation,
 };
 use klapz_core::{RatingKey, SectionId};
 use sea_orm::sea_query::{Alias, Condition, Expr, Query};
 use sea_orm::{
     ActiveModelTrait, ActiveValue, ColumnTrait, DatabaseConnection, DbErr, EntityTrait,
-    QueryFilter, QuerySelect, TransactionTrait,
+    QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
 };
 
 use crate::entity::{
@@ -25,7 +25,7 @@ use crate::entity::{
     source_metadata_image, source_metadata_translation, tag, user_favorite, user_rating,
     watch_state,
 };
-use crate::metadata_repository::{kind_name, to_domain};
+use crate::metadata_repository::{kind_name, parse_kind, to_domain};
 use crate::write;
 
 /// Rows per insert, under every engine's limit on bound parameters.
@@ -79,11 +79,72 @@ impl SourceMetadataRepository for SqlSourceMetadataRepository {
         }
         let top = top.all(&self.connection).await.map_err(storage)?;
         let targets = self.targets(top).await?;
+        let orphans = if force || top_kind != ItemKind::Show {
+            Vec::new()
+        } else {
+            self.orphans(section).await?
+        };
         Ok(MatchPlan {
             kind: top_kind,
             language: LanguageTag::parse(&library.language).unwrap_or(Language::Und.into()),
             targets,
+            orphans,
         })
+    }
+
+    async fn stored_series(
+        &self,
+        agent: &str,
+        provider_id: &str,
+    ) -> Result<Option<(SourceRecord, SavedSource)>, SourceMetadataError> {
+        let Some(series) = source_metadata::Entity::find()
+            .filter(source_metadata::Column::Agent.eq(agent))
+            .filter(source_metadata::Column::Kind.eq(kind_name(ItemKind::Show)))
+            .filter(source_metadata::Column::ProviderId.eq(provider_id))
+            .one(&self.connection)
+            .await
+            .map_err(storage)?
+        else {
+            return Ok(None);
+        };
+        let seasons = self.stored_children(&[series.id]).await?;
+        let season_ids: Vec<i64> = seasons.iter().map(|row| row.id).collect();
+        let episodes = self.stored_children(&season_ids).await?;
+        let mut details = self
+            .stored_details(
+                std::iter::once(series.id)
+                    .chain(season_ids.iter().copied())
+                    .chain(episodes.iter().map(|row| row.id))
+                    .collect(),
+            )
+            .await?;
+        let mut episodes_by_season: HashMap<i64, Vec<source_metadata::Model>> = HashMap::new();
+        for row in episodes {
+            if let Some(season) = row.parent_id {
+                episodes_by_season.entry(season).or_default().push(row);
+            }
+        }
+        let mut stored = |row: source_metadata::Model| {
+            let record = stored_record(&row, details.remove(&row.id).unwrap_or_default());
+            let saved = SavedSource {
+                id: row.id,
+                children: Vec::new(),
+            };
+            (record, saved)
+        };
+        let (mut record, mut saved) = stored(series);
+        for season in seasons {
+            let episodes = episodes_by_season.remove(&season.id).unwrap_or_default();
+            let (mut season_record, mut season_saved) = stored(season);
+            for episode in episodes {
+                let (episode_record, episode_saved) = stored(episode);
+                season_record.children.push(episode_record);
+                season_saved.children.push(episode_saved);
+            }
+            record.children.push(season_record);
+            saved.children.push(season_saved);
+        }
+        Ok(Some((record, saved)))
     }
 
     async fn save(
@@ -368,6 +429,209 @@ impl SourceMetadataRepository for SqlSourceMetadataRepository {
 }
 
 impl SqlSourceMetadataRepository {
+    /// The library's series a record describes some of whose seasons or episodes none does:
+    /// each with only those, and the seasons that hold its orphaned episodes.
+    async fn orphans(&self, section: SectionId) -> Result<Vec<MatchTarget>, SourceMetadataError> {
+        let linked_items = || {
+            Query::select()
+                .column(item_source::Column::ItemId)
+                .from(item_source::Entity)
+                .to_owned()
+        };
+        let unlinked = metadata_item::Entity::find()
+            .filter(metadata_item::Column::LibrarySectionId.eq(section.get()))
+            .filter(
+                metadata_item::Column::Kind
+                    .is_in([kind_name(ItemKind::Season), kind_name(ItemKind::Episode)]),
+            )
+            .filter(metadata_item::Column::Id.not_in_subquery(linked_items()))
+            .all(&self.connection)
+            .await
+            .map_err(storage)?;
+        if unlinked.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (unlinked_seasons, episodes): (Vec<_>, Vec<_>) = unlinked
+            .into_iter()
+            .partition(|row| row.kind == kind_name(ItemKind::Season));
+        let orphaned_seasons: HashSet<i64> = unlinked_seasons.iter().map(|row| row.id).collect();
+        let season_ids: BTreeSet<i64> = orphaned_seasons
+            .iter()
+            .copied()
+            .chain(episodes.iter().filter_map(|row| row.parent_id))
+            .collect();
+        let seasons = self.items(season_ids.into_iter().collect()).await?;
+        let shows: BTreeSet<i64> = seasons.iter().filter_map(|row| row.parent_id).collect();
+        let mut linked = self.linked(shows.iter().copied()).await?;
+        let shows: Vec<metadata_item::Model> = self
+            .items(shows.into_iter().collect())
+            .await?
+            .into_iter()
+            .filter(|row| row.parent_id.is_none() && linked.contains_key(&row.id))
+            .collect();
+        let mut locks = self
+            .locks(
+                shows
+                    .iter()
+                    .chain(&seasons)
+                    .chain(&episodes)
+                    .map(|row| row.id),
+            )
+            .await?;
+        let mut target = |row: metadata_item::Model| Target {
+            locked: locks.remove(&row.id).unwrap_or_default(),
+            item: to_domain(row),
+        };
+        let mut episodes_by_season: HashMap<i64, Vec<Target>> = HashMap::new();
+        for row in episodes {
+            if let Some(season) = row.parent_id {
+                episodes_by_season
+                    .entry(season)
+                    .or_default()
+                    .push(target(row));
+            }
+        }
+        let mut seasons_by_show: HashMap<i64, Vec<SeasonTarget>> = HashMap::new();
+        for row in seasons {
+            let Some(show) = row.parent_id else {
+                continue;
+            };
+            seasons_by_show.entry(show).or_default().push(SeasonTarget {
+                episodes: episodes_by_season.remove(&row.id).unwrap_or_default(),
+                target: target(row),
+            });
+        }
+        Ok(shows
+            .into_iter()
+            .map(|row| MatchTarget {
+                seasons: seasons_by_show.remove(&row.id).unwrap_or_default(),
+                linked: linked.remove(&row.id),
+                target: target(row),
+            })
+            .collect())
+    }
+
+    async fn items(&self, ids: Vec<i64>) -> Result<Vec<metadata_item::Model>, SourceMetadataError> {
+        let mut found = Vec::new();
+        for chunk in ids.chunks(INSERT_CHUNK) {
+            found.extend(
+                metadata_item::Entity::find()
+                    .filter(metadata_item::Column::Id.is_in(chunk.iter().copied()))
+                    .all(&self.connection)
+                    .await
+                    .map_err(storage)?,
+            );
+        }
+        Ok(found)
+    }
+
+    /// The records under these, in the provider's numbering.
+    async fn stored_children(
+        &self,
+        parents: &[i64],
+    ) -> Result<Vec<source_metadata::Model>, SourceMetadataError> {
+        let mut found = Vec::new();
+        for chunk in parents.chunks(INSERT_CHUNK) {
+            found.extend(
+                source_metadata::Entity::find()
+                    .filter(source_metadata::Column::ParentId.is_in(chunk.iter().copied()))
+                    .order_by_asc(source_metadata::Column::Position)
+                    .all(&self.connection)
+                    .await
+                    .map_err(storage)?,
+            );
+        }
+        Ok(found)
+    }
+
+    /// What `save_row` keeps beside each of these records.
+    async fn stored_details(
+        &self,
+        ids: Vec<i64>,
+    ) -> Result<HashMap<i64, StoredDetails>, SourceMetadataError> {
+        let mut details: HashMap<i64, StoredDetails> = HashMap::new();
+        for chunk in ids.chunks(INSERT_CHUNK) {
+            let chunk = chunk.iter().copied();
+            for row in source_metadata_translation::Entity::find()
+                .filter(source_metadata_translation::Column::SourceMetadataId.is_in(chunk.clone()))
+                .all(&self.connection)
+                .await
+                .map_err(storage)?
+            {
+                let Some(language) = LanguageTag::parse(&row.language) else {
+                    continue;
+                };
+                details
+                    .entry(row.source_metadata_id)
+                    .or_default()
+                    .translations
+                    .push(Translation {
+                        language,
+                        title: row.title,
+                        summary: row.summary,
+                        tagline: row.tagline,
+                    });
+            }
+            for row in source_metadata_external_id::Entity::find()
+                .filter(source_metadata_external_id::Column::SourceMetadataId.is_in(chunk.clone()))
+                .all(&self.connection)
+                .await
+                .map_err(storage)?
+            {
+                details
+                    .entry(row.source_metadata_id)
+                    .or_default()
+                    .external_ids
+                    .push(ExternalId {
+                        source: row.source,
+                        value: row.value,
+                    });
+            }
+            for row in source_metadata_certification::Entity::find()
+                .filter(
+                    source_metadata_certification::Column::SourceMetadataId.is_in(chunk.clone()),
+                )
+                .all(&self.connection)
+                .await
+                .map_err(storage)?
+            {
+                details
+                    .entry(row.source_metadata_id)
+                    .or_default()
+                    .certifications
+                    .push(Certification {
+                        country: row.country,
+                        rating: row.rating,
+                    });
+            }
+            for row in source_metadata_image::Entity::find()
+                .filter(source_metadata_image::Column::SourceMetadataId.is_in(chunk))
+                .order_by_asc(source_metadata_image::Column::Position)
+                .all(&self.connection)
+                .await
+                .map_err(storage)?
+            {
+                let Some(kind) = ImageKind::parse(&row.kind) else {
+                    continue;
+                };
+                details
+                    .entry(row.source_metadata_id)
+                    .or_default()
+                    .images
+                    .push(RemoteImage {
+                        kind,
+                        url: row.url,
+                        language: row.language.as_deref().and_then(LanguageTag::parse),
+                        width: row.width,
+                        height: row.height,
+                        vote_average: row.vote_average,
+                        vote_count: row.vote_count,
+                    });
+            }
+        }
+        Ok(details)
+    }
+
     async fn children_of(
         &self,
         parents: impl Iterator<Item = i64>,
@@ -613,6 +877,45 @@ async fn save_row<C: sea_orm::ConnectionTrait>(
         .collect();
     insert_chunks(connection, images).await?;
     Ok(id)
+}
+
+/// What a record keeps in tables of its own.
+#[derive(Debug, Default)]
+struct StoredDetails {
+    translations: Vec<Translation>,
+    external_ids: Vec<ExternalId>,
+    certifications: Vec<Certification>,
+    images: Vec<RemoteImage>,
+}
+
+/// A record as `save_row` kept it. What it does not keep — genres, countries, credits, ratings —
+/// comes back empty: a season or an episode carries none.
+fn stored_record(row: &source_metadata::Model, details: StoredDetails) -> SourceRecord {
+    SourceRecord {
+        kind: parse_kind(&row.kind),
+        agent: row.agent.clone(),
+        provider_id: row.provider_id.clone(),
+        position: row.position,
+        original_language: row
+            .original_language
+            .as_deref()
+            .and_then(LanguageTag::parse),
+        original_title: row.original_title.clone(),
+        translations: details.translations,
+        year: row.year,
+        released_on: row.released_on,
+        duration_ms: row.duration_ms,
+        studio: row.studio.clone(),
+        rating: row.rating,
+        certifications: details.certifications,
+        external_ids: details.external_ids,
+        images: details.images,
+        genres: Vec::new(),
+        countries: Vec::new(),
+        credits: Vec::new(),
+        ratings: Vec::new(),
+        children: Vec::new(),
+    }
 }
 
 /// The first of each key, in order: a provider repeats a language or a country now and then,

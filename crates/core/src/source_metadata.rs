@@ -265,6 +265,11 @@ pub struct MatchPlan {
     pub kind: ItemKind,
     pub language: LanguageTag,
     pub targets: Vec<MatchTarget>,
+    /// Series a record describes some of whose seasons or episodes no record describes yet:
+    /// files found after the series was matched. Each lists only those, and the seasons that
+    /// hold its episodes; `linked` is the series' record. Empty with `force`, whose targets
+    /// cover them.
+    pub orphans: Vec<MatchTarget>,
 }
 
 /// The stored ids of a saved record, mirroring its tree.
@@ -295,12 +300,22 @@ pub struct AppliedItem {
 #[async_trait::async_trait]
 pub trait SourceMetadataRepository: Send + Sync + std::fmt::Debug {
     /// A library's language and its films or series to match: those no record describes yet,
-    /// or all of them when `force` is set.
+    /// or all of them when `force` is set; without it, also the series whose seasons or
+    /// episodes some have no record ([`MatchPlan::orphans`]).
     async fn match_plan(
         &self,
         section: SectionId,
         force: bool,
     ) -> Result<MatchPlan, SourceMetadataError>;
+
+    /// A series' record as it was last fetched, its seasons and episodes with it, read back
+    /// from storage. Only what seasons and episodes carry is kept there: genres, credits,
+    /// countries and ratings come back empty. `None` when no such record is kept.
+    async fn stored_series(
+        &self,
+        agent: &str,
+        provider_id: &str,
+    ) -> Result<Option<(SourceRecord, SavedSource)>, SourceMetadataError>;
 
     /// Writes a record and its children over any already stored under the same provider id.
     async fn save(
@@ -473,6 +488,65 @@ impl Matching {
         )
         .await
     }
+
+    /// What [`match_library`] goes through, for a caller that matches its targets its own
+    /// way: those no record describes yet, or all of them with `force`.
+    pub(crate) async fn plan(
+        &self,
+        section: SectionId,
+        force: bool,
+    ) -> Result<MatchPlan, SourceMetadataError> {
+        let plan = self.repository.match_plan(section, force).await?;
+        self.sources
+            .for_kind(plan.kind)
+            .ok_or(SourceMetadataError::NoSource)?;
+        Ok(plan)
+    }
+
+    /// Matches one target of a [`plan`](Self::plan) and writes what it finds.
+    pub(crate) async fn target(
+        &self,
+        target: &MatchTarget,
+        language: LanguageTag,
+        now: i64,
+    ) -> Result<Outcome, String> {
+        let source = self
+            .sources
+            .for_kind(target.target.item.kind)
+            .ok_or_else(|| SourceMetadataError::NoSource.to_string())?;
+        match_one(
+            self.repository.as_ref(),
+            source,
+            self.artwork.as_deref(),
+            self.themes.as_ref(),
+            target,
+            language,
+            now,
+        )
+        .await
+    }
+
+    /// Gives one of a [`plan`](Self::plan)'s orphans their records and writes them.
+    pub(crate) async fn orphans(
+        &self,
+        target: &MatchTarget,
+        language: LanguageTag,
+        now: i64,
+    ) -> Result<Outcome, String> {
+        let source = self
+            .sources
+            .for_kind(target.target.item.kind)
+            .ok_or_else(|| SourceMetadataError::NoSource.to_string())?;
+        attach_orphans(
+            self.repository.as_ref(),
+            source,
+            self.artwork.as_deref(),
+            target,
+            language,
+            now,
+        )
+        .await
+    }
 }
 
 impl Matching {
@@ -594,19 +668,28 @@ pub async fn match_library(
         .for_kind(plan.kind)
         .ok_or(SourceMetadataError::NoSource)?;
     let mut report = MatchReport::default();
-    for target in plan.targets {
+    let jobs = plan
+        .targets
+        .iter()
+        .map(|target| (target, false))
+        .chain(plan.orphans.iter().map(|target| (target, true)));
+    for (target, orphaned) in jobs {
         let key = target.target.item.id;
-        match match_one(
-            repository,
-            source,
-            artwork,
-            themes,
-            &target,
-            plan.language,
-            now,
-        )
-        .await
-        {
+        let outcome = if orphaned {
+            attach_orphans(repository, source, artwork, target, plan.language, now).await
+        } else {
+            match_one(
+                repository,
+                source,
+                artwork,
+                themes,
+                target,
+                plan.language,
+                now,
+            )
+            .await
+        };
+        match outcome {
             Ok(Outcome::Matched(matched)) => report.matched.push(matched),
             Ok(Outcome::Unmatched(unmatched)) => report.unmatched.push(unmatched),
             Err(reason) => {
@@ -670,9 +753,126 @@ async fn match_one(
     let mut records = vec![&record];
     let mut applied =
         vec![applied_item(repository, &target.target, &record, &saved, language, score).await?];
-    for season in &target.seasons {
+    applied_children(
+        repository,
+        &target.seasons,
+        (&record, &saved),
+        language,
+        (&mut applied, &mut records),
+    )
+    .await?;
+    write_applied(repository, artwork, &applied, &records, language, now).await?;
+    if let Some(themes) = themes {
+        keep_theme(repository, themes, item, Some(&record), now).await?;
+    }
+    Ok(Outcome::Matched(Matched {
+        item: item.id,
+        searched: named,
+        title: applied[0].item.title.clone(),
+        provider_id: record.provider_id,
+        score,
+        children: applied.len() - 1,
+    }))
+}
+
+/// Gives a series' orphaned seasons and episodes their records: from the series' record as
+/// storage keeps it, which holds every episode the provider listed when it was fetched; from
+/// the provider, fetched again and kept, when one is not in it — aired since, or numbered as
+/// the provider does not number it.
+async fn attach_orphans(
+    repository: &dyn SourceMetadataRepository,
+    source: &dyn MetadataSource,
+    artwork: Option<&dyn artwork::ArtworkFetcher>,
+    target: &MatchTarget,
+    language: LanguageTag,
+    now: i64,
+) -> Result<Outcome, String> {
+    let show = &target.target.item;
+    let named = show.title.clone().unwrap_or_default();
+    let Some(linked) = &target.linked else {
+        return Err("the series has no record to attach its episodes to".to_owned());
+    };
+    let stored = repository
+        .stored_series(&linked.agent, &linked.provider_id)
+        .await
+        .map_err(|e| with_causes(&e))?;
+    let (record, saved) = match stored {
+        Some((record, saved)) if holds_every_orphan(&record, &target.seasons) => (record, saved),
+        // Another provider's record is not fetched from this one: what it lacks waits for a
+        // refresh.
+        Some((record, saved)) if linked.agent != source.agent() => (record, saved),
+        None if linked.agent != source.agent() => {
+            return Err(format!("no {} record is kept for the series", linked.agent));
+        }
+        _ => {
+            let record = source
+                .fetch(&linked.provider_id)
+                .await
+                .map_err(|e| with_causes(&e))?;
+            let saved = repository
+                .save(&record, now)
+                .await
+                .map_err(|e| with_causes(&e))?;
+            (record, saved)
+        }
+    };
+    let (mut applied, mut records) = (Vec::new(), Vec::new());
+    applied_children(
+        repository,
+        &target.seasons,
+        (&record, &saved),
+        language,
+        (&mut applied, &mut records),
+    )
+    .await?;
+    if applied.is_empty() {
+        return Ok(Outcome::Unmatched(Unmatched {
+            item: show.id,
+            searched: named,
+            best: None,
+        }));
+    }
+    write_applied(repository, artwork, &applied, &records, language, now).await?;
+    Ok(Outcome::Matched(Matched {
+        item: show.id,
+        searched: named,
+        title: show.title.clone(),
+        provider_id: linked.provider_id.clone(),
+        score: linked.score,
+        children: applied.len(),
+    }))
+}
+
+/// Whether the record numbers every season and episode of `seasons`.
+fn holds_every_orphan(record: &SourceRecord, seasons: &[SeasonTarget]) -> bool {
+    fn numbered(children: &[SourceRecord], position: Option<i32>) -> Option<&SourceRecord> {
+        let position = position?;
+        children
+            .iter()
+            .find(|child| child.position == Some(position))
+    }
+    seasons.iter().all(|season| {
+        numbered(&record.children, season.target.item.position).is_some_and(|season_record| {
+            season
+                .episodes
+                .iter()
+                .all(|episode| numbered(&season_record.children, episode.item.position).is_some())
+        })
+    })
+}
+
+/// Adds the seasons of `seasons` and their episodes the record numbers, as they will show it,
+/// to `applied`, and their records to `records`, in the same order.
+async fn applied_children<'a>(
+    repository: &dyn SourceMetadataRepository,
+    seasons: &[SeasonTarget],
+    (record, saved): (&'a SourceRecord, &'a SavedSource),
+    language: LanguageTag,
+    (applied, records): (&mut Vec<AppliedItem>, &mut Vec<&'a SourceRecord>),
+) -> Result<(), String> {
+    for season in seasons {
         let Some((season_record, season_saved)) =
-            child_at(&record, &saved, season.target.item.position)
+            child_at(record, saved, season.target.item.position)
         else {
             continue;
         };
@@ -707,28 +907,30 @@ async fn match_one(
             }
         }
     }
+    Ok(())
+}
+
+/// Writes the items as their records show them, then the images they show.
+async fn write_applied(
+    repository: &dyn SourceMetadataRepository,
+    artwork: Option<&dyn artwork::ArtworkFetcher>,
+    applied: &[AppliedItem],
+    records: &[&SourceRecord],
+    language: LanguageTag,
+    now: i64,
+) -> Result<(), String> {
     repository
-        .apply(&applied, now)
+        .apply(applied, now)
         .await
         .map_err(|e| with_causes(&e))?;
     if let Some(artwork) = artwork {
-        let images = fetch_images(artwork, &applied, &records, language).await;
+        let images = fetch_images(artwork, applied, records, language).await;
         repository
             .save_images(&images, now)
             .await
             .map_err(|e| with_causes(&e))?;
     }
-    if let Some(themes) = themes {
-        keep_theme(repository, themes, item, Some(&record), now).await?;
-    }
-    Ok(Outcome::Matched(Matched {
-        item: item.id,
-        searched: named,
-        title: applied[0].item.title.clone(),
-        provider_id: record.provider_id,
-        score,
-        children: applied.len() - 1,
-    }))
+    Ok(())
 }
 
 /// The image of each kind every item shows, fetched; one that cannot be is left out, and the
