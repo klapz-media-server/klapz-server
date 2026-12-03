@@ -389,6 +389,7 @@ mod tests {
                 bitrate: None,
                 frame_rate: None,
                 duration_ms: None,
+                dynamic_range: crate::stream::DynamicRange::Sdr,
                 content_hash: None,
                 video: track.clone(),
                 audio: track,

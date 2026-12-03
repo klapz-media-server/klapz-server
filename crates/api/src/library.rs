@@ -870,7 +870,7 @@ async fn recent(
             .extend(recently_added_episodes(metadata.as_ref(), section, start + count + 1).await?);
     }
     // Stable, so one library's order is kept within a shared second.
-    entries.sort_by(|left, right| right.added_at.cmp(&left.added_at));
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.added_at));
     let has_next = entries.len() > start + count;
     let wanted: Vec<(RatingKey, i64)> = entries
         .iter()

@@ -1088,6 +1088,10 @@ answers `200` with an empty body at once, as the reference's do, and the work sh
 
 ### Playing a file
 
+**HDR display.** `startStream.hdr` is never set from this binding: Plex clients announce no HDR
+display to klapz today, so every conversion is planned for an SDR display and HDR copies stay
+off. Follow-up: klapz-media-server/klapz#20.
+
 **Direct Play.** With `hasMDE=1&directPlay=1` the reference answers `decision="directplay"` for
 everything we tried, MPEG-4 in AVI and HEVC in MKV included: `hasMDE` means the client has judged
 for itself. The file is then fetched from the part's `key`. The middle segment of that URL is a

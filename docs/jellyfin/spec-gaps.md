@@ -302,6 +302,9 @@ reasons excepted.
 
 ## Playing
 
+- **HDR display.** `startStream.hdr` is never set from this binding: Jellyfin clients announce no
+  HDR display to klapz today, so every conversion is planned for an SDR display and HDR copies
+  stay off. Follow-up: klapz-media-server/klapz#20.
 - **A file a scan found is read first.** A scan lists a file before reading it
   (`docs/plex/scanner/analysis.md`, §1); `PlaybackInfo` has the files it may answer with read through
   `readMediaFile` before deciding, and a stream's start does the same through `startStream`. A

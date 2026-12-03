@@ -3088,7 +3088,7 @@ impl crate::watch::WatchRepository for InMemoryWatch {
             })
             .map(|(_, guid, state)| (guid.clone(), *state))
             .collect();
-        recent.sort_by(|a, b| b.1.last_viewed_at.cmp(&a.1.last_viewed_at));
+        recent.sort_by_key(|entry| std::cmp::Reverse(entry.1.last_viewed_at));
         recent.truncate(limit as usize);
         Ok(recent)
     }

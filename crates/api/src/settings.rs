@@ -30,6 +30,9 @@ pub enum ServerSettingKind {
     /// A whole number between `minimum` and `maximum`, both included; empty for none when
     /// `optional`.
     Integer,
+    /// A number between `decimalMinimum` and `decimalMaximum`, both included, written in
+    /// decimal without exponent: `0`, `0.5`. Empty for none when `optional`.
+    Decimal,
     /// `true` or `false`.
     Boolean,
     /// An address clients can be sent to: `http` or `https`, a host, perhaps a port, nothing
@@ -74,8 +77,9 @@ impl ServerSettingObject {
     }
 
     /// The value in force, in its canonical form: a choice as listed, a number in decimal,
-    /// `true` or `false`, languages each once in the order of `choices`. The one the server
-    /// was started with when `readOnly`. Always empty for a `SECRET`.
+    /// `true` or `false`, languages each once in the order of `choices`; empty for none where
+    /// the kind allows it. The one the server was started with when `readOnly`. Always empty
+    /// for a `SECRET`.
     async fn value(&self) -> String {
         self.0.value()
     }
@@ -144,18 +148,33 @@ impl ServerSettingObject {
         }
     }
 
+    /// The least value a `DECIMAL` takes. Null for another kind.
+    async fn decimal_minimum(&self) -> Option<f64> {
+        match self.0.definition.kind {
+            SettingKind::Decimal { minimum, .. } => Some(minimum),
+            _ => None,
+        }
+    }
+
+    /// The greatest value a `DECIMAL` takes. Null for another kind.
+    async fn decimal_maximum(&self) -> Option<f64> {
+        match self.0.definition.kind {
+            SettingKind::Decimal { maximum, .. } => Some(maximum),
+            _ => None,
+        }
+    }
+
     /// Whether it takes the empty value, for none: an `ADDRESS`, `LANGUAGES`, `TEXT` and
     /// `SECRET` always (an empty secret is forgotten), an `INTEGER` such as
-    /// `transcoder.h264.crf` when declared so.
+    /// `transcoder.h264.crf` when declared so, and some `DECIMAL`s.
     async fn optional(&self) -> bool {
-        match self.0.definition.kind {
-            SettingKind::Integer { optional, .. } => optional,
-            SettingKind::Address
-            | SettingKind::Languages
-            | SettingKind::Text { .. }
-            | SettingKind::Secret => true,
-            SettingKind::Choice(_) | SettingKind::Boolean => false,
-        }
+        self.0.definition.kind.allows_empty()
+    }
+
+    /// Tuning most owners never need, which a client shows only when asked; its default is
+    /// the recommended value.
+    async fn advanced(&self) -> bool {
+        self.0.definition.advanced
     }
 
     /// When an owner last chose its value. Null while the default is in force, and when
@@ -183,6 +202,7 @@ fn kind(kind: SettingKind) -> ServerSettingKind {
     match kind {
         SettingKind::Choice(_) => ServerSettingKind::Choice,
         SettingKind::Integer { .. } => ServerSettingKind::Integer,
+        SettingKind::Decimal { .. } => ServerSettingKind::Decimal,
         SettingKind::Boolean => ServerSettingKind::Boolean,
         SettingKind::Address => ServerSettingKind::Address,
         SettingKind::Languages => ServerSettingKind::Languages,

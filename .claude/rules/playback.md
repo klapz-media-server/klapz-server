@@ -50,3 +50,8 @@ paths:
 - `transcoder.h264.preset` and `transcoder.h264.crf` are read at every start (`settings`), passed
   as `transcoder::plan::H264Tuning`, never as stored text. An empty CRF leaves each rung its
   measured factor; a chosen one applies to every rung, under its bitrate cap.
+- `transcoder.tone_mapping.*` is read at every start into `ToneMapping` / `ToneMap` (see the
+  transcoder rule). `StartStreamInput.hdr` only decides whether an HDR copy may be kept; every
+  HDR encode is tone-mapped unless the owner turned that off. Dolby Vision profile 5, and HLG
+  when the transcoder has no `zscale`, stay `Unsupported` and are logged when sent to an SDR
+  display.

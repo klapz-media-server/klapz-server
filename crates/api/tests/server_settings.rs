@@ -123,7 +123,8 @@ query Settings($namespace: String) {
   server {
     settings(namespace: $namespace) {
       nodes {
-        key kind value defaultValue isDefault choices minimum maximum optional updatedAt
+        key kind value defaultValue isDefault choices minimum maximum decimalMinimum
+        decimalMaximum optional advanced updatedAt
         updatedBy { username }
       }
     }
@@ -141,6 +142,92 @@ mutation Update($input: UpdateServerSettingsInput!) {
 
 fn preset(value: Option<&str>) -> Value {
     json!({ "key": "transcoder.h264.preset", "value": value })
+}
+
+#[tokio::test]
+async fn a_decimal_setting_states_its_bounds_and_whether_it_may_be_empty() {
+    let access = InMemoryAccess::default();
+    let owner = access.add_user("owner", ServerRole::Owner).unwrap();
+    let schema = schema(access);
+
+    let data = run(
+        &schema,
+        caller(&owner),
+        SETTINGS,
+        json!({ "namespace": "transcoder.tone_mapping.parameter" }),
+    )
+    .await;
+    assert_eq!(
+        data["server"]["settings"]["nodes"],
+        json!([{
+            "key": "transcoder.tone_mapping.parameter",
+            "kind": "DECIMAL",
+            "value": "",
+            "defaultValue": "",
+            "isDefault": true,
+            "choices": null,
+            "minimum": null,
+            "maximum": null,
+            "decimalMinimum": 0.0,
+            "decimalMaximum": 100.0,
+            "optional": true,
+            "advanced": true,
+            "updatedAt": null,
+            "updatedBy": null,
+        }])
+    );
+}
+
+#[tokio::test]
+async fn an_h264_setting_states_its_kind_bounds_and_optional() {
+    let access = InMemoryAccess::default();
+    let owner = access.add_user("owner", ServerRole::Owner).unwrap();
+    let schema = schema(access);
+
+    let data = run(
+        &schema,
+        caller(&owner),
+        SETTINGS,
+        json!({ "namespace": "transcoder.h264" }),
+    )
+    .await;
+    assert_eq!(
+        data["server"]["settings"]["nodes"],
+        json!([{
+            "key": "transcoder.h264.crf",
+            "kind": "INTEGER",
+            "value": "",
+            "defaultValue": "",
+            "isDefault": true,
+            "choices": null,
+            "minimum": "0",
+            "maximum": "51",
+            "decimalMinimum": null,
+            "decimalMaximum": null,
+            "optional": true,
+            "advanced": false,
+            "updatedAt": null,
+            "updatedBy": null,
+        }, {
+            "key": "transcoder.h264.preset",
+            "kind": "CHOICE",
+            "value": "veryfast",
+            "defaultValue": "veryfast",
+            "isDefault": true,
+            "choices": [
+                "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow",
+                "slower", "veryslow"
+            ],
+            "minimum": null,
+            "maximum": null,
+            "decimalMinimum": null,
+            "decimalMaximum": null,
+            "optional": false,
+            "advanced": false,
+            "updatedAt": null,
+            "updatedBy": null,
+        }])
+    );
 }
 
 #[tokio::test]
@@ -178,56 +265,24 @@ async fn an_owner_reads_every_setting_with_its_default_in_force() {
             "subtitles.translation.model",
             "subtitles.translation.provider",
             "transcoder.h264.crf",
-            "transcoder.h264.preset"
+            "transcoder.h264.preset",
+            "transcoder.tone_mapping.algorithm",
+            "transcoder.tone_mapping.desaturation",
+            "transcoder.tone_mapping.enabled",
+            "transcoder.tone_mapping.parameter",
+            "transcoder.tone_mapping.peak",
+            "transcoder.tone_mapping.range",
         ]
-    );
-
-    let data = run(
-        &schema,
-        caller(&owner),
-        SETTINGS,
-        json!({ "namespace": "transcoder" }),
-    )
-    .await;
-    assert_eq!(
-        data["server"]["settings"]["nodes"],
-        json!([{
-            "key": "transcoder.h264.crf",
-            "kind": "INTEGER",
-            "value": "",
-            "defaultValue": "",
-            "isDefault": true,
-            "choices": null,
-            "minimum": "0",
-            "maximum": "51",
-            "optional": true,
-            "updatedAt": null,
-            "updatedBy": null,
-        }, {
-            "key": "transcoder.h264.preset",
-            "kind": "CHOICE",
-            "value": "veryfast",
-            "defaultValue": "veryfast",
-            "isDefault": true,
-            "choices": [
-                "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow",
-                "slower", "veryslow"
-            ],
-            "minimum": null,
-            "maximum": null,
-            "optional": false,
-            "updatedAt": null,
-            "updatedBy": null,
-        }])
     );
 
     for (namespace, count) in [
         ("analysis", 8),
         ("analysis.concurrency", 4),
         ("general", 1),
-        ("transcoder", 2),
+        ("transcoder", 8),
         ("transcoder.h264", 2),
         ("transcoder.h264.crf", 1),
+        ("transcoder.tone_mapping", 6),
         ("transcode", 0),
     ] {
         let data = run(

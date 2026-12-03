@@ -30210,7 +30210,7 @@
             },
             {
               "name": "value",
-              "description": "The value in force, in its canonical form: a choice as listed, a number in decimal,\n`true` or `false`, languages each once in the order of `choices`. The one the server\nwas started with when `readOnly`. Always empty for a `SECRET`.",
+              "description": "The value in force, in its canonical form: a choice as listed, a number in decimal,\n`true` or `false`, languages each once in the order of `choices`; empty for none where\nthe kind allows it. The one the server was started with when `readOnly`. Always empty\nfor a `SECRET`.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -30345,8 +30345,48 @@
               "deprecationReason": null
             },
             {
+              "name": "decimalMinimum",
+              "description": "The least value a `DECIMAL` takes. Null for another kind.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "Float",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "decimalMaximum",
+              "description": "The greatest value a `DECIMAL` takes. Null for another kind.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "Float",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
               "name": "optional",
-              "description": "Whether it takes the empty value, for none: an `ADDRESS`, `LANGUAGES`, `TEXT` and\n`SECRET` always (an empty secret is forgotten), an `INTEGER` such as\n`transcoder.h264.crf` when declared so.",
+              "description": "Whether it takes the empty value, for none: an `ADDRESS`, `LANGUAGES`, `TEXT` and\n`SECRET` always (an empty secret is forgotten), an `INTEGER` such as\n`transcoder.h264.crf` when declared so, and some `DECIMAL`s.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "advanced",
+              "description": "Tuning most owners never need, which a client shows only when asked; its default is\nthe recommended value.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -30619,6 +30659,12 @@
             {
               "name": "INTEGER",
               "description": "A whole number between `minimum` and `maximum`, both included; empty for none when\n`optional`.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "DECIMAL",
+              "description": "A number between `decimalMinimum` and `decimalMaximum`, both included, written in\ndecimal without exponent: `0`, `0.5`. Empty for none when `optional`.",
               "isDeprecated": false,
               "deprecationReason": null
             },
@@ -33486,6 +33532,20 @@
                 }
               },
               "defaultValue": null
+            },
+            {
+              "name": "hdr",
+              "description": "The player displays HDR (PQ, HLG): a copy of HDR video may reach it as it is. Left\nfalse, HDR video is never copied for it. Either way an encode of HDR video is tone-mapped\nto SDR, being H.264 8-bit, unless an owner turned that off\n(`transcoder.tone_mapping.enabled`).",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              },
+              "defaultValue": "false"
             },
             {
               "name": "quality",

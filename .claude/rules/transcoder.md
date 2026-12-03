@@ -23,6 +23,8 @@ stays here. Built to run on its own one day.
 - **Argument injection** is the main risk: a client value never becomes an option; files reach
   ffmpeg as `file:…`. Values from settings arrive as engine types (`plan::H264Preset`), and a
   test keeps setting choices and engine names in step.
+- **Tone mapping** uses only ffmpeg-plex's patched `tonemap` (told apart by its `bt2390` curve),
+  on P010 PQ input. HLG is brought to PQ with `zscale` first. `bt2390` is given no peak.
 - **Seeks** (`session.rs`): a segment the running process will not reach within
   `SEEK_MARGIN_SECONDS` restarts it, a fresh run counting as being at its start. The restart begins
   at the earliest segment still waited for within the margin before, and never for a request older

@@ -25,6 +25,9 @@ condition here.
   of the device profile written here, WebVTT without one, at
   `/Videos/{id}/{source}/Subtitles/{index}/0/Stream.{ext}`, which answers `307` to
   `/subtitles/{id}.{ext}?token=` (see the subtitles rule); its start ticks are ignored.
+- `startStream.hdr` is never set: Jellyfin clients announce no HDR display to klapz today, so
+  every conversion is planned for an SDR display (HDR copies stay off). Follow-up:
+  klapz-media-server/klapz#20.
 
 ## Measuring
 

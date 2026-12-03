@@ -38,7 +38,7 @@ pub const MAX_VALUE_LENGTH: usize = 256;
 pub const MAX_UPDATES: usize = 100;
 
 /// What values a setting takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SettingKind {
     /// One of these words, written as listed.
     Choice(&'static [&'static str]),
@@ -47,6 +47,13 @@ pub enum SettingKind {
     Integer {
         minimum: i64,
         maximum: i64,
+        optional: bool,
+    },
+    /// A number between these bounds, both included, written in decimal without exponent.
+    /// `optional`: empty is a value too, for none.
+    Decimal {
+        minimum: f64,
+        maximum: f64,
         optional: bool,
     },
     /// `true` or `false`.
@@ -65,7 +72,7 @@ pub enum SettingKind {
 }
 
 /// A setting the server knows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SettingDefinition {
     pub key: &'static str,
     pub kind: SettingKind,
@@ -74,6 +81,21 @@ pub struct SettingDefinition {
     pub description: &'static str,
     /// Whether a library may hold a value of its own, which it follows instead of the server's.
     pub per_library: bool,
+    /// Tuning most owners never need, which a client keeps out of sight until asked: its
+    /// default is the recommended value.
+    pub advanced: bool,
+}
+
+impl SettingKind {
+    /// Whether the empty value is one this kind takes, meaning none.
+    #[must_use]
+    pub const fn allows_empty(self) -> bool {
+        match self {
+            Self::Address | Self::Languages | Self::Text { .. } | Self::Secret => true,
+            Self::Integer { optional, .. } | Self::Decimal { optional, .. } => optional,
+            Self::Choice(_) | Self::Boolean => false,
+        }
+    }
 }
 
 /// Where a value is kept: the server's, or one library's in place of the server's.
@@ -106,6 +128,7 @@ pub const H264_PRESET: SettingDefinition = SettingDefinition {
                   processor time; too slow a one cannot keep up with playback. Applies from the \
                   next stream.",
     per_library: false,
+    advanced: false,
 };
 
 pub const H264_CRF: SettingDefinition = SettingDefinition {
@@ -123,6 +146,7 @@ pub const H264_CRF: SettingDefinition = SettingDefinition {
                   the factor measured on the reference for it, from 16 to 24. Applies from the \
                   next stream.",
     per_library: false,
+    advanced: false,
 };
 
 pub const PUBLIC_URL: SettingDefinition = SettingDefinition {
@@ -133,6 +157,7 @@ pub const PUBLIC_URL: SettingDefinition = SettingDefinition {
                   domain or a tunnel leading to it: `https://media.example.com`. Empty when the \
                   server is only reached at the addresses it listens on.",
     per_library: false,
+    advanced: false,
 };
 
 /// The most tasks of one kind the analysis runs at once: each a process reading a whole file,
@@ -154,6 +179,7 @@ const fn concurrency(
         default,
         description,
         per_library: false,
+        advanced: false,
     }
 }
 
@@ -195,6 +221,7 @@ pub const DEEP_ANALYSIS: SettingDefinition = SettingDefinition {
                   It reads the whole file. A file's headers, name, size and hashes are always \
                   read.",
     per_library: true,
+    advanced: false,
 };
 
 pub const SUBTITLE_EXTRACTION: SettingDefinition = SettingDefinition {
@@ -205,6 +232,7 @@ pub const SUBTITLE_EXTRACTION: SettingDefinition = SettingDefinition {
                   own, kept by the file's content hash: a copy of a file already extracted is \
                   not extracted again. It reads the whole file.",
     per_library: true,
+    advanced: false,
 };
 
 pub const PREVIEW_THUMBNAILS: SettingDefinition = SettingDefinition {
@@ -216,6 +244,7 @@ pub const PREVIEW_THUMBNAILS: SettingDefinition = SettingDefinition {
                   packed into a BIF, kept by the file's content hash: a copy of a file already \
                   done is not done again. It decodes the whole video.",
     per_library: true,
+    advanced: false,
 };
 
 pub const PREVIEW_THUMBNAILS_KEY_FRAMES_ONLY: SettingDefinition = SettingDefinition {
@@ -226,6 +255,7 @@ pub const PREVIEW_THUMBNAILS_KEY_FRAMES_ONLY: SettingDefinition = SettingDefinit
                   faster, but a picture is the key frame nearest a time, seconds from it where \
                   key frames are far apart. Applies to thumbnails made from then on.",
     per_library: true,
+    advanced: false,
 };
 
 pub const TRANSLATION_API_KEY: SettingDefinition = SettingDefinition {
@@ -236,6 +266,7 @@ pub const TRANSLATION_API_KEY: SettingDefinition = SettingDefinition {
                   never shown again once written; a provider reached without one, such as a \
                   local Ollama, needs none.",
     per_library: false,
+    advanced: false,
 };
 
 pub const TRANSLATION_ENABLED: SettingDefinition = SettingDefinition {
@@ -246,6 +277,7 @@ pub const TRANSLATION_ENABLED: SettingDefinition = SettingDefinition {
                   into each of the translation languages, as tracks of their own. A translation \
                   is made the first time a player reads it and kept from then on.",
     per_library: false,
+    advanced: false,
 };
 
 pub const TRANSLATION_ENDPOINT: SettingDefinition = SettingDefinition {
@@ -257,6 +289,7 @@ pub const TRANSLATION_ENDPOINT: SettingDefinition = SettingDefinition {
                   (`http://localhost:11434/`) or a gateway speaking OpenAI's protocol, up to and \
                   including its `/v1/`. Empty for the provider's own.",
     per_library: false,
+    advanced: false,
 };
 
 pub const TRANSLATION_LANGUAGES: SettingDefinition = SettingDefinition {
@@ -267,6 +300,7 @@ pub const TRANSLATION_LANGUAGES: SettingDefinition = SettingDefinition {
                   separated by commas: `fr,es`. A subtitle already in one of them is not \
                   translated into it.",
     per_library: false,
+    advanced: false,
 };
 
 pub const TRANSLATION_MODEL: SettingDefinition = SettingDefinition {
@@ -276,6 +310,7 @@ pub const TRANSLATION_MODEL: SettingDefinition = SettingDefinition {
     description: "The model that translates, as the provider names it. Translation stays off \
                   until one is named.",
     per_library: false,
+    advanced: false,
 };
 
 pub const TRANSLATION_PROVIDER: SettingDefinition = SettingDefinition {
@@ -285,6 +320,7 @@ pub const TRANSLATION_PROVIDER: SettingDefinition = SettingDefinition {
     description: "The service subtitles are translated by, whose API is spoken at its own \
                   address or at the translation endpoint.",
     per_library: false,
+    advanced: false,
 };
 
 pub const DETECT_INTROS: SettingDefinition = SettingDefinition {
@@ -293,6 +329,7 @@ pub const DETECT_INTROS: SettingDefinition = SettingDefinition {
     default: "true",
     description: "Whether the server finds where the intros of series' episodes start and end,                   from their chapters' titles or by comparing the sound of each season's                   episodes, so that players can offer to skip them. An intro set by hand or                   imported is never replaced; turned off, nothing already found is removed.",
     per_library: true,
+    advanced: false,
 };
 
 pub const DETECT_CREDITS: SettingDefinition = SettingDefinition {
@@ -301,6 +338,7 @@ pub const DETECT_CREDITS: SettingDefinition = SettingDefinition {
     default: "true",
     description: "Whether the server finds the credits of films and episodes, from their                   chapters' titles, from how their last quarter looks and, for episodes, from                   the sound a season's endings share, so that players can offer to skip them.                   Credits set by hand or imported are never replaced; turned off, nothing                   already found is removed.",
     per_library: true,
+    advanced: false,
 };
 
 pub const DETECTION_CONCURRENCY: SettingDefinition = SettingDefinition {
@@ -313,6 +351,96 @@ pub const DETECTION_CONCURRENCY: SettingDefinition = SettingDefinition {
     default: "1",
     description: "How many films or seasons the intro and credits detection reads at once, each                   through one ffmpeg process at a time, which decodes a file's sound or its key                   frames, often over a network share. Applies from the next one started.",
     per_library: false,
+    advanced: false,
+};
+
+pub const TONE_MAPPING_ENABLED: SettingDefinition = SettingDefinition {
+    key: "transcoder.tone_mapping.enabled",
+    kind: SettingKind::Boolean,
+    default: "true",
+    description:
+        "Every encode of PQ or HLG video is tone-mapped to SDR (BT.709). Off, HDR goes as it \
+                  is, washed out on an SDR screen. A player that displays HDR can still get a \
+                  copy as it is. Applies from the next stream.",
+    per_library: false,
+    advanced: false,
+};
+
+/// The curves HDR's brightness is drawn onto SDR's with.
+pub const TONE_MAPPING_ALGORITHMS: &[&str] = &["bt2390", "hable", "mobius", "reinhard", "clip"];
+
+pub const TONE_MAPPING_ALGORITHM: SettingDefinition = SettingDefinition {
+    key: "transcoder.tone_mapping.algorithm",
+    kind: SettingKind::Choice(TONE_MAPPING_ALGORITHMS),
+    // The bundled ffmpeg's software `bt2390` clips at 100 cd/m², and its OpenCL tone mapper has
+    // none: hable is what Plex passes too.
+    default: "hable",
+    description: "The curve HDR brightness is drawn onto SDR with: `hable` (filmic, keeps \
+                  highlights, recommended), `mobius` (keeps contrast, may clip highlights), \
+                  `reinhard` (simple and bright), `clip` (cuts off whatever is brighter than \
+                  SDR) or `bt2390` (ITU-R BT.2390; the bundled ffmpeg's software version clips \
+                  everything above 100 cd/m², which is why it is not the default here).",
+    per_library: false,
+    advanced: true,
+};
+
+/// The color range of tone-mapped video: the source's, limited or full.
+pub const TONE_MAPPING_RANGES: &[&str] = &["auto", "tv", "pc"];
+
+pub const TONE_MAPPING_RANGE: SettingDefinition = SettingDefinition {
+    key: "transcoder.tone_mapping.range",
+    kind: SettingKind::Choice(TONE_MAPPING_RANGES),
+    default: "auto",
+    description: "The color range of tone-mapped video: `auto` keeps the source's (recommended), \
+                  `tv` is limited range, `pc` full range.",
+    per_library: false,
+    advanced: true,
+};
+
+pub const TONE_MAPPING_DESATURATION: SettingDefinition = SettingDefinition {
+    key: "transcoder.tone_mapping.desaturation",
+    kind: SettingKind::Decimal {
+        minimum: 0.0,
+        maximum: 10.0,
+        optional: false,
+    },
+    default: "0",
+    description: "How strongly colors brighter than SDR shows are desaturated toward white, \
+                  which avoids garish highlights at the cost of their color. 0 turns it off \
+                  (recommended); ffmpeg's own default is 2.",
+    per_library: false,
+    advanced: true,
+};
+
+pub const TONE_MAPPING_PEAK: SettingDefinition = SettingDefinition {
+    key: "transcoder.tone_mapping.peak",
+    kind: SettingKind::Decimal {
+        minimum: 0.0,
+        maximum: 100.0,
+        optional: false,
+    },
+    default: "0",
+    description: "The brightest the source gets, in multiples of SDR's reference white of \
+                  100 cd/m² (ffmpeg's unit, not nits): 10 for a film mastered at 1,000 nits, 100 \
+                  for PQ's whole range. 0 reads it from the file's metadata, PQ's whole range \
+                  when it has none (recommended). Set it only when a file's metadata is wrong; \
+                  `bt2390` ignores it.",
+    per_library: false,
+    advanced: true,
+};
+
+pub const TONE_MAPPING_PARAMETER: SettingDefinition = SettingDefinition {
+    key: "transcoder.tone_mapping.parameter",
+    kind: SettingKind::Decimal {
+        minimum: 0.0,
+        maximum: 100.0,
+        optional: true,
+    },
+    default: "",
+    description: "Tunes the chosen curve: `mobius`' knee, `reinhard`'s contrast. Empty uses the \
+                  curve's own (recommended).",
+    per_library: false,
+    advanced: true,
 };
 
 /// Every setting, by key.
@@ -337,6 +465,12 @@ pub const DEFINITIONS: &[SettingDefinition] = &[
     TRANSLATION_PROVIDER,
     H264_CRF,
     H264_PRESET,
+    TONE_MAPPING_ALGORITHM,
+    TONE_MAPPING_DESATURATION,
+    TONE_MAPPING_ENABLED,
+    TONE_MAPPING_PARAMETER,
+    TONE_MAPPING_PEAK,
+    TONE_MAPPING_RANGE,
 ];
 
 /// The setting declared under this key.
@@ -513,7 +647,12 @@ impl SettingDefinition {
                 .iter()
                 .find(|choice| **choice == value)
                 .map(|choice| (*choice).to_owned()),
-            SettingKind::Integer { optional: true, .. } if value.is_empty() => Some(String::new()),
+            SettingKind::Integer { optional: true, .. }
+            | SettingKind::Decimal { optional: true, .. }
+                if value.is_empty() =>
+            {
+                Some(String::new())
+            }
             SettingKind::Integer {
                 minimum, maximum, ..
             } => value
@@ -521,6 +660,14 @@ impl SettingDefinition {
                 .ok()
                 .filter(|number| (minimum..=maximum).contains(number))
                 .map(|number| number.to_string()),
+            SettingKind::Decimal {
+                minimum, maximum, ..
+            } => plain_decimal(value)
+                .and_then(|number| {
+                    (number.is_finite() && (minimum..=maximum).contains(&number)).then_some(number)
+                })
+                // `+ 0.0` turns -0 into 0, and Display writes no exponent.
+                .map(|number| (number + 0.0).to_string()),
             SettingKind::Boolean => match value {
                 "true" | "false" => Some(value.to_owned()),
                 _ => None,
@@ -539,6 +686,22 @@ impl SettingDefinition {
         }
         .ok_or(SettingError::InvalidValue)
     }
+}
+
+/// A decimal as the kind takes it: optional leading `-`, digits, at most one `.`, no exponent
+/// and no `+`.
+fn plain_decimal(value: &str) -> Option<f64> {
+    let rest = value.strip_prefix('-').unwrap_or(value);
+    let mut seen_dot = false;
+    let mut seen_digit = false;
+    for c in rest.chars() {
+        match c {
+            '0'..='9' => seen_digit = true,
+            '.' if !seen_dot => seen_dot = true,
+            _ => return None,
+        }
+    }
+    seen_digit.then(|| value.parse().ok()).flatten()
 }
 
 /// Codes once each and in [`translation::LANGUAGES`] order, so that one choice has one form.
@@ -649,7 +812,7 @@ pub struct StoredSetting {
 
 /// A setting with the value an owner chose for it, if one did, and the one the server was
 /// configured with, if it was.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Setting {
     pub definition: &'static SettingDefinition,
     pub stored: Option<StoredSetting>,
@@ -870,7 +1033,7 @@ pub async fn switches(
 }
 
 /// A per-library setting as one library sees it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LibrarySetting {
     /// The server's, which the library follows while it holds no value of its own.
     pub server: Setting,
@@ -1219,6 +1382,24 @@ mod tests {
         assert_eq!(optional.check("-1"), Err(SettingError::InvalidValue));
         assert_eq!(optional.check("auto"), Err(SettingError::InvalidValue));
 
+        let decimal = TONE_MAPPING_DESATURATION;
+        assert_eq!(decimal.check(" 0.50 ").as_deref(), Ok("0.5"));
+        assert_eq!(decimal.check("-0").as_deref(), Ok("0"));
+        assert_eq!(decimal.check("0.0000001").as_deref(), Ok("0.0000001"));
+        for refused in [
+            "10.5", "-1", "", "NaN", "inf", "1,5", "2;rm", "1e1", "1E1", "+2", "2e0",
+        ] {
+            assert_eq!(
+                decimal.check(refused),
+                Err(SettingError::InvalidValue),
+                "{refused}"
+            );
+        }
+        let optional_decimal = TONE_MAPPING_PARAMETER;
+        assert_eq!(optional_decimal.check("  ").as_deref(), Ok(""));
+        assert_eq!(optional_decimal.check("0.3").as_deref(), Ok("0.3"));
+        assert!(optional_decimal.kind.allows_empty() && !decimal.kind.allows_empty());
+
         let boolean = SettingDefinition {
             kind: SettingKind::Boolean,
             default: "false",
@@ -1370,8 +1551,25 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            keys(settings(&repository, Some("transcoder")).await.unwrap()),
+            keys(
+                settings(&repository, Some("transcoder.h264"))
+                    .await
+                    .unwrap()
+            ),
             [H264_CRF.key, H264_PRESET.key]
+        );
+        assert_eq!(
+            keys(settings(&repository, Some("transcoder")).await.unwrap()).len(),
+            8
+        );
+        assert_eq!(
+            keys(
+                settings(&repository, Some("transcoder.tone_mapping"))
+                    .await
+                    .unwrap()
+            )
+            .len(),
+            6
         );
         assert!(settings(&repository, Some("transcode"))
             .await

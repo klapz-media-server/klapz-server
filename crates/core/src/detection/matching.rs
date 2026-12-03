@@ -135,7 +135,7 @@ fn longest_shared(first: &[u32], second: &[u32], item_ms: f64, bounds: Bounds) -
             shifts[slot].1 += 1;
         }
     }
-    shifts.sort_by(|a, b| b.1.cmp(&a.1));
+    shifts.sort_by_key(|b| std::cmp::Reverse(b.1));
     // Values apart by more than this many steps break a run.
     let max_gap = (MAX_GAP_MS / item_ms).floor() as usize;
     let mut best: Option<Pair> = None;

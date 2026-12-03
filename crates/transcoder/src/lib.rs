@@ -13,6 +13,7 @@ pub mod plan;
 pub mod session;
 mod source;
 pub mod subtitle;
+pub mod tone_map;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -163,6 +164,7 @@ pub struct Transcoder {
     /// The engine's programs, for what reads a file to its end rather than streams it.
     tools: klapz_scanner::Tools,
     client: OnceCell<reqwest::Client>,
+    tone_map_filters: OnceCell<tone_map::ToneMapFilters>,
     config: Config,
     sessions: Mutex<HashMap<String, Arc<session::Session>>>,
 }
@@ -185,9 +187,19 @@ impl Transcoder {
                 codecs: config.external_libs.clone(),
             },
             client: OnceCell::new(),
+            tone_map_filters: OnceCell::new(),
             config,
             sessions: Mutex::default(),
         }
+    }
+
+    /// The filters tone mapping depends on that the binary has, listed the first time they are
+    /// asked for: the server asks at startup.
+    pub async fn tone_map_filters(&self) -> tone_map::ToneMapFilters {
+        *self
+            .tone_map_filters
+            .get_or_init(|| tone_map::ToneMapFilters::of(&self.config.binary))
+            .await
     }
 
     /// Fetches an image and converts it.

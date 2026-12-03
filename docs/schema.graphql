@@ -11622,8 +11622,9 @@ type ServerSetting {
 	perLibrary: Boolean!
 	"""
 	The value in force, in its canonical form: a choice as listed, a number in decimal,
-	`true` or `false`, languages each once in the order of `choices`. The one the server
-	was started with when `readOnly`. Always empty for a `SECRET`.
+	`true` or `false`, languages each once in the order of `choices`; empty for none where
+	the kind allows it. The one the server was started with when `readOnly`. Always empty
+	for a `SECRET`.
 	"""
 	value: String!
 	"""
@@ -11665,11 +11666,24 @@ type ServerSetting {
 	"""
 	maximum: Int64
 	"""
+	The least value a `DECIMAL` takes. Null for another kind.
+	"""
+	decimalMinimum: Float
+	"""
+	The greatest value a `DECIMAL` takes. Null for another kind.
+	"""
+	decimalMaximum: Float
+	"""
 	Whether it takes the empty value, for none: an `ADDRESS`, `LANGUAGES`, `TEXT` and
 	`SECRET` always (an empty secret is forgotten), an `INTEGER` such as
-	`transcoder.h264.crf` when declared so.
+	`transcoder.h264.crf` when declared so, and some `DECIMAL`s.
 	"""
 	optional: Boolean!
+	"""
+	Tuning most owners never need, which a client shows only when asked; its default is
+	the recommended value.
+	"""
+	advanced: Boolean!
 	"""
 	When an owner last chose its value. Null while the default is in force, and when
 	`readOnly`.
@@ -11779,6 +11793,11 @@ enum ServerSettingKind {
 	`optional`.
 	"""
 	INTEGER
+	"""
+	A number between `decimalMinimum` and `decimalMaximum`, both included, written in
+	decimal without exponent: `0`, `0.5`. Empty for none when `optional`.
+	"""
+	DECIMAL
 	"""
 	`true` or `false`.
 	"""
@@ -12798,6 +12817,13 @@ input StartStreamInput {
 	as it is, for a player that asks for a copy only of what it decodes.
 	"""
 	videoCodecs: [String!]
+	"""
+	The player displays HDR (PQ, HLG): a copy of HDR video may reach it as it is. Left
+	false, HDR video is never copied for it. Either way an encode of HDR video is tone-mapped
+	to SDR, being H.264 8-bit, unless an owner turned that off
+	(`transcoder.tone_mapping.enabled`).
+	"""
+	hdr: Boolean! = false
 	"""
 	How the quality follows the link.
 	"""
