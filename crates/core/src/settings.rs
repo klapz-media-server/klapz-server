@@ -10,6 +10,11 @@
 //! library follows instead of the server's; a library that holds none follows the server.
 
 //!
+//! The server's value of a setting can also be set from the environment, in the variable its
+//! key names in upper case with its dots as `_` ([`environment_variable`]): read once at start
+//! ([`Configured`]), it is in force over the one stored, and no owner can change it. A library
+//! holding a value of its own still follows its own.
+//!
 //! A [`SettingKind::Secret`] is the exception to "storage keeps the value": it is encrypted
 //! before it reaches storage, with a key from the environment ([`SettingsCipher`]), and nothing
 //! reads it back but the machinery that uses it ([`secret_of`]).
@@ -360,6 +365,118 @@ pub fn in_namespace(key: &str, namespace: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
+/// The environment variable that sets `key` over any value stored: the key in upper case, its
+/// dots as `_`, so `transcoder.h264.preset` is `TRANSCODER_H264_PRESET`.
+#[must_use]
+pub fn environment_variable(key: &str) -> String {
+    key.to_ascii_uppercase().replace('.', "_")
+}
+
+/// The server's values it was started with, from its environment: each in force over the
+/// server's value stored, and read-only to owners. Libraries' own values are not concerned.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Configured {
+    values: Vec<(&'static str, String)>,
+}
+
+/// What a storage that knows of no environment is configured with.
+static NOTHING_CONFIGURED: Configured = Configured { values: Vec::new() };
+
+/// An environment variable naming a setting holds a value the setting does not take. The value
+/// is not shown: it may be a secret.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{variable} is not a value `{key}` takes")]
+pub struct InvalidConfigured {
+    pub variable: String,
+    pub key: &'static str,
+}
+
+impl Configured {
+    /// The value of every setting whose variable `lookup` finds, checked and in canonical form.
+    /// A variable set empty is a value: the one for none of an optional setting.
+    ///
+    /// # Errors
+    ///
+    /// The first variable whose setting does not take its value.
+    pub fn from_environment(
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, InvalidConfigured> {
+        let mut values = Vec::new();
+        for definition in DEFINITIONS {
+            let variable = environment_variable(definition.key);
+            let Some(value) = lookup(&variable) else {
+                continue;
+            };
+            let value = definition.check(&value).map_err(|_| InvalidConfigured {
+                variable,
+                key: definition.key,
+            })?;
+            values.push((definition.key, value));
+        }
+        Ok(Self { values })
+    }
+
+    /// The value `key` was configured with, if it was.
+    #[must_use]
+    pub fn value(&self, key: &str) -> Option<&str> {
+        self.values
+            .iter()
+            .find(|(configured, _)| *configured == key)
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// The keys configured, in the order of [`DEFINITIONS`].
+    pub fn keys(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.values.iter().map(|(key, _)| *key)
+    }
+}
+
+/// Settings storage with the values the server was configured with laid over it.
+#[derive(Debug)]
+pub struct ConfiguredSettings {
+    stored: std::sync::Arc<dyn SettingsRepository>,
+    configured: Configured,
+}
+
+impl ConfiguredSettings {
+    #[must_use]
+    pub fn new(stored: std::sync::Arc<dyn SettingsRepository>, configured: Configured) -> Self {
+        Self { stored, configured }
+    }
+}
+
+#[async_trait::async_trait]
+impl SettingsRepository for ConfiguredSettings {
+    async fn stored(
+        &self,
+        scope: SettingScope,
+        keys: &[&str],
+    ) -> Result<Vec<StoredSetting>, SettingsError> {
+        self.stored.stored(scope, keys).await
+    }
+
+    async fn library_values(
+        &self,
+        keys: &[&str],
+    ) -> Result<Vec<(SectionId, StoredSetting)>, SettingsError> {
+        self.stored.library_values(keys).await
+    }
+
+    async fn apply(
+        &self,
+        scope: SettingScope,
+        changes: &[SettingChange],
+        by: UserId,
+        at: i64,
+    ) -> Result<(), SettingsError> {
+        self.stored.apply(scope, changes, by, at).await
+    }
+
+    fn configured(&self) -> &Configured {
+        &self.configured
+    }
+}
+
 /// Why a value was not taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingError {
@@ -373,6 +490,8 @@ pub enum SettingError {
     ServerOnly,
     /// A secret was given, and the server has no key to encrypt it with.
     NoSettingsKey,
+    /// The setting was configured from the environment, which no owner changes.
+    ReadOnly,
 }
 
 impl SettingDefinition {
@@ -528,21 +647,28 @@ pub struct StoredSetting {
     pub updated_by: Option<UserId>,
 }
 
-/// A setting with the value an owner chose for it, if one did.
+/// A setting with the value an owner chose for it, if one did, and the one the server was
+/// configured with, if it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Setting {
     pub definition: &'static SettingDefinition,
     pub stored: Option<StoredSetting>,
+    /// From the environment, canonical: in force over `stored`, which it leaves untouched.
+    pub configured: Option<String>,
 }
 
 impl Setting {
-    /// The value in force. A stored value the setting no longer takes, such as a choice a later
-    /// version dropped, gives way to the default rather than reaching the machinery. Always
-    /// empty for a secret, which only [`secret`](Self::secret) opens.
+    /// The value in force: the one configured, else the one stored. A stored value the setting
+    /// no longer takes, such as a choice a later version dropped, gives way to the default
+    /// rather than reaching the machinery. Always empty for a secret, which only
+    /// [`secret`](Self::secret) opens.
     #[must_use]
     pub fn value(&self) -> String {
         if self.definition.kind == SettingKind::Secret {
             return String::new();
+        }
+        if let Some(configured) = &self.configured {
+            return configured.clone();
         }
         self.stored
             .as_ref()
@@ -550,23 +676,36 @@ impl Setting {
             .unwrap_or_else(|| self.definition.default.to_owned())
     }
 
-    /// Whether the default is in force: no value chosen, or a secret that does not open, such
-    /// as one sealed under an earlier `KLAPZ_SETTINGS_KEY`.
+    /// Whether no owner can change it, its value configured from the environment.
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.configured.is_some()
+    }
+
+    /// Whether the default is in force: nothing configured and no value chosen, or a secret
+    /// that does not open, such as one sealed under an earlier `KLAPZ_SETTINGS_KEY`.
     #[must_use]
     pub fn is_default(&self, cipher: Option<&SettingsCipher>) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
         self.stored.as_ref().is_none_or(|stored| {
             self.definition.kind == SettingKind::Secret
                 && self.opened(cipher, &stored.value).is_none()
         })
     }
 
-    /// A secret in clear, for the machinery that presents it. `None` when none is set, when
-    /// this is not a secret, and when the stored one does not open, which is logged rather than
-    /// failing whatever needed it.
+    /// A secret in clear, for the machinery that presents it: the one configured, in clear
+    /// already, else the stored one opened. `None` when none is set, when this is not a secret,
+    /// and when the stored one does not open, which is logged rather than failing whatever
+    /// needed it.
     #[must_use]
     pub fn secret(&self, cipher: Option<&SettingsCipher>) -> Option<String> {
         if self.definition.kind != SettingKind::Secret {
             return None;
+        }
+        if let Some(configured) = &self.configured {
+            return Some(configured.clone()).filter(|secret| !secret.is_empty());
         }
         let stored = self.stored.as_ref()?;
         let opened = self.opened(cipher, &stored.value);
@@ -625,6 +764,11 @@ pub trait SettingsRepository: Send + Sync + std::fmt::Debug {
         by: UserId,
         at: i64,
     ) -> Result<(), SettingsError>;
+
+    /// The values the server was configured with, laid over what is stored.
+    fn configured(&self) -> &Configured {
+        &NOTHING_CONFIGURED
+    }
 }
 
 /// The settings under `namespace`, or all of them, by key.
@@ -659,7 +803,7 @@ pub async fn value_of(
         .await?
         .into_iter()
         .next();
-    Ok(Setting { definition, stored }.value())
+    Ok(setting(repository, definition, stored).value())
 }
 
 /// The values in force for these settings, the server's, in the order given.
@@ -816,7 +960,7 @@ pub async fn secret_of(
         .await?
         .into_iter()
         .next();
-    Ok(Setting { definition, stored }.secret(cipher))
+    Ok(setting(repository, definition, stored).secret(cipher))
 }
 
 async fn with_stored(
@@ -831,11 +975,26 @@ async fn with_stored(
         .await?;
     Ok(definitions
         .into_iter()
-        .map(|definition| Setting {
-            definition,
-            stored: take(&mut stored, definition.key),
+        .map(|definition| {
+            let stored = take(&mut stored, definition.key);
+            setting(repository, definition, stored)
         })
         .collect())
+}
+
+fn setting(
+    repository: &dyn SettingsRepository,
+    definition: &'static SettingDefinition,
+    stored: Option<StoredSetting>,
+) -> Setting {
+    Setting {
+        definition,
+        stored,
+        configured: repository
+            .configured()
+            .value(definition.key)
+            .map(str::to_owned),
+    }
 }
 
 /// What an owner asked of one setting: a value, or `None` for the default.
@@ -867,7 +1026,12 @@ pub async fn update_settings(
     by: UserId,
     at: i64,
 ) -> Result<Result<Vec<Setting>, Vec<Rejected>>, SettingsError> {
-    let changes = match checked(updates, SettingScope::Server, cipher) {
+    let changes = match checked(
+        updates,
+        SettingScope::Server,
+        repository.configured(),
+        cipher,
+    ) {
         Ok(changes) => changes,
         Err(rejected) => return Ok(Err(rejected)),
     };
@@ -893,7 +1057,7 @@ pub async fn update_library_settings(
 ) -> Result<Result<Vec<LibrarySetting>, Vec<Rejected>>, SettingsError> {
     let scope = SettingScope::Library(section);
     // No secret is a library's: `checked` refuses one before it would need a key.
-    let changes = match checked(updates, scope, None) {
+    let changes = match checked(updates, scope, repository.configured(), None) {
         Ok(changes) => changes,
         Err(rejected) => return Ok(Err(rejected)),
     };
@@ -904,6 +1068,7 @@ pub async fn update_library_settings(
 fn checked(
     updates: &[SettingUpdate],
     scope: SettingScope,
+    configured: &Configured,
     cipher: Option<&SettingsCipher>,
 ) -> Result<Vec<SettingChange>, Vec<Rejected>> {
     let mut changes = Vec::with_capacity(updates.len());
@@ -914,6 +1079,9 @@ fn checked(
             .and_then(|definition| {
                 if matches!(scope, SettingScope::Library(_)) && !definition.per_library {
                     return Err(SettingError::ServerOnly);
+                }
+                if scope == SettingScope::Server && configured.value(definition.key).is_some() {
+                    return Err(SettingError::ReadOnly);
                 }
                 if updates[..index]
                     .iter()
@@ -1094,6 +1262,7 @@ mod tests {
     #[test]
     fn a_stored_value_no_longer_taken_gives_way_to_the_default() {
         let setting = |value: &str| Setting {
+            configured: None,
             definition: &H264_PRESET,
             stored: Some(StoredSetting {
                 key: H264_PRESET.key.to_owned(),
@@ -1107,7 +1276,8 @@ mod tests {
         assert_eq!(
             Setting {
                 definition: &H264_PRESET,
-                stored: None
+                stored: None,
+                configured: None,
             }
             .value(),
             "veryfast"
@@ -1511,5 +1681,193 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(reset[0].stored, None);
+    }
+
+    #[test]
+    fn every_setting_has_a_variable_of_its_own() {
+        assert_eq!(
+            environment_variable(H264_PRESET.key),
+            "TRANSCODER_H264_PRESET"
+        );
+        assert_eq!(
+            environment_variable(PREVIEW_THUMBNAILS_KEY_FRAMES_ONLY.key),
+            "ANALYSIS_PREVIEW_THUMBNAILS_KEY_FRAMES_ONLY"
+        );
+        let mut variables: Vec<String> = DEFINITIONS
+            .iter()
+            .map(|definition| environment_variable(definition.key))
+            .collect();
+        variables.sort();
+        variables.dedup();
+        assert_eq!(variables.len(), DEFINITIONS.len());
+    }
+
+    fn environment<'a>(
+        variables: &'a [(&'a str, &'a str)],
+    ) -> impl Fn(&str) -> Option<String> + 'a {
+        |name| {
+            variables
+                .iter()
+                .find(|(variable, _)| *variable == name)
+                .map(|(_, value)| (*value).to_owned())
+        }
+    }
+
+    #[test]
+    fn the_environment_is_checked_and_kept_canonical() {
+        let configured = Configured::from_environment(environment(&[
+            ("TRANSCODER_H264_PRESET", " slow "),
+            ("GENERAL_PUBLIC_URL", ""),
+            ("transcoder_h264_crf", "20"),
+            ("KLAPZ_BIND", "0.0.0.0:32500"),
+        ]))
+        .unwrap();
+        assert_eq!(configured.value(H264_PRESET.key), Some("slow"));
+        assert_eq!(configured.value(PUBLIC_URL.key), Some(""));
+        assert_eq!(configured.value(H264_CRF.key), None, "names are upper case");
+        assert_eq!(
+            configured.keys().collect::<Vec<_>>(),
+            [PUBLIC_URL.key, H264_PRESET.key]
+        );
+
+        let refused = Configured::from_environment(environment(&[(
+            "SUBTITLES_TRANSLATION_API_KEY",
+            "two\nlines",
+        )]))
+        .unwrap_err();
+        assert_eq!(refused.key, TRANSLATION_API_KEY.key);
+        assert!(!refused.to_string().contains("lines"), "{refused}");
+    }
+
+    fn configured(
+        variables: &[(&str, &str)],
+    ) -> (std::sync::Arc<InMemorySettings>, ConfiguredSettings) {
+        let stored = std::sync::Arc::new(InMemorySettings::default());
+        let configured = ConfiguredSettings::new(
+            std::sync::Arc::clone(&stored) as std::sync::Arc<dyn SettingsRepository>,
+            Configured::from_environment(environment(variables)).unwrap(),
+        );
+        (stored, configured)
+    }
+
+    #[tokio::test]
+    async fn the_environment_wins_over_what_is_stored_and_cannot_be_changed() {
+        let (stored, repository) = configured(&[("TRANSCODER_H264_PRESET", "slow")]);
+        let owner = UserId::new(1);
+        update_settings(
+            stored.as_ref(),
+            None,
+            &[update(H264_PRESET.key, Some("fast"))],
+            owner,
+            10,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let listed = settings(&repository, Some("transcoder.h264.preset"))
+            .await
+            .unwrap();
+        assert_eq!(listed[0].value(), "slow");
+        assert!(listed[0].is_read_only() && !listed[0].is_default(None));
+        assert_eq!(
+            listed[0]
+                .stored
+                .as_ref()
+                .map(|stored| stored.value.as_str()),
+            Some("fast"),
+            "what was stored is kept for when the variable goes"
+        );
+
+        let refused = update_settings(
+            &repository,
+            None,
+            &[
+                update(H264_CRF.key, Some("20")),
+                update(H264_PRESET.key, None),
+            ],
+            owner,
+            20,
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(
+            refused,
+            [Rejected {
+                index: 1,
+                error: SettingError::ReadOnly
+            }]
+        );
+        assert_eq!(value_of(&repository, &H264_CRF).await.unwrap(), "");
+    }
+
+    #[tokio::test]
+    async fn a_library_keeps_its_own_value_over_what_the_environment_sets() {
+        let (stored, repository) = configured(&[("ANALYSIS_DEEP", "false")]);
+        let owner = UserId::new(1);
+        let films = SectionId::new(1);
+        update_library_settings(
+            stored.as_ref(),
+            films,
+            &[update(DEEP_ANALYSIS.key, Some("true"))],
+            owner,
+            10,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let series = SectionId::new(2);
+        let seen = library_settings(&repository, films, Some(DEEP_ANALYSIS.key))
+            .await
+            .unwrap();
+        assert_eq!(seen[0].value(), "true");
+        assert_eq!(seen[0].server.value(), "false");
+        let switch = switches(&repository, &[&DEEP_ANALYSIS]).await.unwrap();
+        assert!(switch[0].is_on(films));
+        assert!(
+            !switch[0].is_on(series),
+            "a library of none follows the environment"
+        );
+
+        update_library_settings(
+            &repository,
+            films,
+            &[update(DEEP_ANALYSIS.key, None)],
+            owner,
+            20,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let seen = library_settings(&repository, films, Some(DEEP_ANALYSIS.key))
+            .await
+            .unwrap();
+        assert_eq!(seen[0].value(), "false");
+    }
+
+    #[tokio::test]
+    async fn a_secret_from_the_environment_needs_no_settings_key() {
+        let (_, repository) = configured(&[("SUBTITLES_TRANSLATION_API_KEY", "sk-env")]);
+        assert_eq!(
+            secret_of(&repository, None, &TRANSLATION_API_KEY)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("sk-env")
+        );
+        assert_eq!(
+            value_of(&repository, &TRANSLATION_API_KEY).await.unwrap(),
+            ""
+        );
+
+        let (_, forgotten) = configured(&[("SUBTITLES_TRANSLATION_API_KEY", "")]);
+        assert_eq!(
+            secret_of(&forgotten, None, &TRANSLATION_API_KEY)
+                .await
+                .unwrap(),
+            None
+        );
     }
 }
