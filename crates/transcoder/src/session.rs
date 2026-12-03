@@ -30,7 +30,7 @@ use crate::plan::{
     StreamPlan, Track, VideoAction, VideoEncode,
 };
 use crate::subtitle::{self, Extraction, SubtitleFormat};
-use crate::{TranscodeError, Transcoder};
+use crate::{Config, TranscodeError, Transcoder};
 use klapz_scanner::transcoder::external_libs_value;
 
 /// Each session is a process and a directory of segments, and a client controls how many.
@@ -300,6 +300,8 @@ struct Announced {
 #[derive(Debug)]
 struct Run {
     generation: u64,
+    /// The request it was started for: one asked before that no longer moves the process.
+    ticket: u64,
     rung: usize,
     rendition: usize,
     /// The segment it was started at, as the player numbers them.
@@ -388,6 +390,31 @@ impl Progress {
     }
 }
 
+/// The requests for segments a session is answering, each numbered as it arrives.
+#[derive(Debug, Default)]
+struct Asked {
+    /// The latest number given; the session's first run counts as asked before any.
+    latest: u64,
+    /// The segment each request still waiting wants, by its number.
+    waiting: BTreeMap<u64, u32>,
+}
+
+/// A request for a segment, from its arrival until it is answered or the player gives up on
+/// it: a request dropped with its connection no longer draws a restart to its segment.
+#[derive(Debug)]
+struct Pending<'a> {
+    session: &'a Session,
+    ticket: u64,
+    number: u32,
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        self.session
+            .with_asked(|asked| asked.waiting.remove(&self.ticket));
+    }
+}
+
 /// The process currently working for a session.
 #[derive(Debug)]
 struct Process {
@@ -426,10 +453,12 @@ pub(crate) struct Session {
     closed: AtomicBool,
     process: Mutex<Option<Process>>,
     /// Held while one process replaces another: the video and the audio of one seek both
-    /// arrive here, and only the first may restart anything.
-    restarting: tokio::sync::Mutex<()>,
+    /// arrive here, and only the first may restart anything. Shared, so the replacement keeps
+    /// it once the request that began it is gone.
+    restarting: Arc<tokio::sync::Mutex<()>>,
     last_used: Mutex<Instant>,
     switching: Mutex<Switching>,
+    asked: Mutex<Asked>,
     /// The text subtitle, extracted apart from the start.
     subtitle: Option<Arc<Extraction>>,
 }
@@ -475,8 +504,46 @@ impl Session {
         )
     }
 
+    fn with_asked<T>(&self, read: impl FnOnce(&mut Asked) -> T) -> T {
+        read(&mut self.asked.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     fn seconds(&self) -> f64 {
         f64::from(self.request.segment_seconds())
+    }
+
+    /// [`SEEK_MARGIN_SECONDS`] in segments.
+    fn margin(&self) -> u32 {
+        SEEK_MARGIN_SECONDS.div_ceil(self.request.segment_seconds())
+    }
+
+    fn want(&self, number: u32) -> Pending<'_> {
+        let ticket = self.with_asked(|asked| {
+            asked.latest += 1;
+            asked.waiting.insert(asked.latest, number);
+            asked.latest
+        });
+        Pending {
+            session: self,
+            ticket,
+            number,
+        }
+    }
+
+    /// Where a seek to `number` starts: at the earliest segment still waited for within the
+    /// margin before it, so that a player asking for two segments on either side of the margin
+    /// gets both from one run, which reaches the later in time.
+    fn seek_start(&self, number: u32) -> u32 {
+        let earliest = number.saturating_sub(self.margin());
+        self.with_asked(|asked| {
+            asked
+                .waiting
+                .values()
+                .copied()
+                .filter(|wanted| (earliest..number).contains(wanted))
+                .min()
+                .unwrap_or(number)
+        })
     }
 
     fn current_generation(&self) -> Option<u64> {
@@ -570,8 +637,11 @@ impl Session {
         let in_progress = directory
             .join(format!("{}.tmp", chunk_name(stream, number + 1)))
             .exists();
-        let margin = SEEK_MARGIN_SECONDS.div_ceil(self.request.segment_seconds());
-        number == first
+        let margin = self.margin();
+        // A run that has written nothing yet is at its start, as the HLS frontier is: judged
+        // by its files alone, a run just started for one segment cannot reach the next, and
+        // two requests straddling it restart each other's.
+        number <= first.saturating_add(margin)
             || in_progress
             || (number.saturating_sub(margin).max(first)..number)
                 .any(|earlier| directory.join(chunk_name(stream, earlier + 1)).exists())
@@ -607,7 +677,7 @@ impl Session {
 
     /// Whether the running process will reach this HLS segment soon without being told to.
     fn hls_will_reach(&self, number: u32) -> bool {
-        let margin = SEEK_MARGIN_SECONDS.div_ceil(self.request.segment_seconds());
+        let margin = self.margin();
         self.with_progress(|progress| {
             progress
                 .current()
@@ -1519,7 +1589,7 @@ impl Transcoder {
             changed: Notify::new(),
             closed: AtomicBool::new(false),
             process: Mutex::new(None),
-            restarting: tokio::sync::Mutex::new(()),
+            restarting: Arc::default(),
             last_used: Mutex::new(Instant::now()),
             switching: Mutex::new(Switching {
                 server,
@@ -1528,6 +1598,7 @@ impl Transcoder {
                 last_video_chunk: None,
                 sent: None,
             }),
+            asked: Mutex::default(),
             subtitle,
         });
         // Registered before the process exists: its first act is to read its source back.
@@ -1549,7 +1620,7 @@ impl Transcoder {
         replaced.extend(registered?);
 
         let offset = session.request.offset;
-        if let Err(error) = self.launch(&session, 0, chunk, offset).await {
+        if let Err(error) = Self::launch(&self.config, &session, 0, chunk, offset, 0).await {
             self.sessions
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -1572,13 +1643,14 @@ impl Transcoder {
     }
 
     /// Starts a process for this session at a rung and a segment, writing into a directory of
-    /// its own. The session must have none running.
+    /// its own, for the request numbered `ticket`. The session must have none running.
     async fn launch(
-        &self,
+        config: &Config,
         session: &Arc<Session>,
         rung: usize,
         chunk: u32,
         offset: Option<f64>,
+        ticket: u64,
     ) -> Result<(), TranscodeError> {
         let request = &session.request;
         let plan = request
@@ -1606,19 +1678,15 @@ impl Transcoder {
             first_file: first_file(request.protocol, chunk),
             callback: &callback,
         };
-        let mut command = Command::new(&self.config.binary);
+        let mut command = Command::new(&config.binary);
         command
-            .args(stream_arguments(
-                request,
-                &run,
-                self.config.fonts.as_deref(),
-            ))
+            .args(stream_arguments(request, &run, config.fonts.as_deref()))
             .current_dir(&directory)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        if let Some(codecs) = &self.config.external_libs {
+        if let Some(codecs) = &config.external_libs {
             command.env("FFMPEG_EXTERNAL_LIBS", external_libs_value(codecs));
         }
         let child = command.spawn().map_err(TranscodeError::Spawn)?;
@@ -1627,6 +1695,7 @@ impl Transcoder {
         session.with_progress(|progress| {
             progress.runs.push(Run {
                 generation,
+                ticket,
                 rung,
                 rendition: request.rendition_of(rung),
                 start_chunk: chunk,
@@ -1640,9 +1709,12 @@ impl Transcoder {
         Ok(())
     }
 
-    /// Replaces the session's process with one at `rung` starting at segment `chunk`, unless
-    /// another request did so since `seen` was the running run. What is already written stays,
-    /// so going back over it costs nothing.
+    /// Replaces the session's process with one at `rung` starting at segment `chunk`, for the
+    /// request numbered `ticket`, unless another request did so since `seen` was the running
+    /// run, or the running run was started for a request asked after this one: an older request
+    /// left behind by a seek waits rather than drag the process back. A seek starts at
+    /// [`Session::seek_start`]. What is already written stays, so going back over it costs
+    /// nothing. Whether it replaced the process: not if the request was dropped first.
     async fn restart(
         &self,
         session: &Arc<Session>,
@@ -1650,32 +1722,59 @@ impl Transcoder {
         rung: usize,
         chunk: u32,
         reason: Restart,
-    ) -> Result<(), TranscodeError> {
-        let _exclusive = session.restarting.lock().await;
-        if session.closed.load(Ordering::Acquire) || session.current_generation() != seen {
-            return Ok(());
+        ticket: u64,
+    ) -> Result<bool, TranscodeError> {
+        // A request dropped while waiting its turn restarts nothing.
+        let exclusive = Arc::clone(&session.restarting).lock_owned().await;
+        let newer = session
+            .with_progress(|progress| progress.current().is_some_and(|run| run.ticket > ticket));
+        if session.closed.load(Ordering::Acquire) || session.current_generation() != seen || newer {
+            return Ok(false);
         }
-        let previous = session.with_process(|process| {
-            process
-                .as_mut()
-                .map(|process| (Arc::clone(&process.stop), process.task.take()))
-        });
-        if let Some((stop, task)) = previous {
-            stop.notify_one();
-            if let Some(task) = task {
-                if let Err(error) = task.await {
-                    tracing::warn!(%error, "a transcoder's supervisor failed");
-                }
-            }
-        }
+        let chunk = if reason == Restart::Seek {
+            session.seek_start(chunk)
+        } else {
+            chunk
+        };
         if reason == Restart::ClientSwitch {
             session.with_switching(|switching| {
                 switching.last_client_switch = Some(Instant::now());
             });
         }
-        tracing::debug!(?reason, rung, chunk, "restarting a transcoder");
-        let offset = f64::from(chunk) * session.seconds();
-        self.launch(session, rung, chunk, Some(offset)).await
+        // Once the process is told to stop another must start, whether or not the request
+        // that asked is still there: carried out apart, so that dropping the request cannot
+        // leave the session without one.
+        let config = self.config.clone();
+        let session = Arc::clone(session);
+        let replacement = tokio::spawn(async move {
+            let _exclusive = exclusive;
+            // The request may have been dropped between handing this over and its start.
+            if !session.with_asked(|asked| asked.waiting.contains_key(&ticket)) {
+                return Ok(false);
+            }
+            let previous = session.with_process(|process| {
+                process
+                    .as_mut()
+                    .map(|process| (Arc::clone(&process.stop), process.task.take()))
+            });
+            if let Some((stop, task)) = previous {
+                stop.notify_one();
+                if let Some(task) = task {
+                    if let Err(error) = task.await {
+                        tracing::warn!(%error, "a transcoder's supervisor failed");
+                    }
+                }
+            }
+            tracing::debug!(?reason, rung, chunk, "restarting a transcoder");
+            let offset = f64::from(chunk) * session.seconds();
+            Self::launch(&config, &session, rung, chunk, Some(offset), ticket)
+                .await
+                .map(|()| true)
+        });
+        match replacement.await {
+            Ok(replaced) => replaced,
+            Err(error) => Err(TranscodeError::Spawn(std::io::Error::other(error))),
+        }
     }
 
     /// Moves a server-adapted session to the rung its measurements chose, if that is not the
@@ -1683,8 +1782,9 @@ impl Transcoder {
     async fn follow_server_choice(
         &self,
         session: &Arc<Session>,
-        requested: u32,
+        requested: &Pending<'_>,
     ) -> Result<(), TranscodeError> {
+        let Pending { ticket, number, .. } = *requested;
         let Some(wanted) = session
             .with_switching(|switching| switching.server.as_ref().map(ServerAdaptation::current))
         else {
@@ -1701,13 +1801,14 @@ impl Transcoder {
             Protocol::Hls => {
                 session.with_progress(|progress| progress.current().and_then(Run::latest_finished))
             }
-            Protocol::Dash => (requested..u32::MAX)
+            Protocol::Dash => (number..u32::MAX)
                 .take_while(|number| session.written_chunk(0, *number).is_some())
                 .last(),
         };
-        let at = adapt::server_restart_at(requested, finished, wanted < running);
-        self.restart(session, seen, wanted, at, Restart::ServerSwitch)
+        let at = adapt::server_restart_at(number, finished, wanted < running);
+        self.restart(session, seen, wanted, at, Restart::ServerSwitch, ticket)
             .await
+            .map(drop)
     }
 
     /// Records a video segment sent whole, for a stream the server adapts. It is judged when
@@ -1987,28 +2088,17 @@ impl Transcoder {
             return Ok(Vec::new());
         }
         Self::judge_delivery(&session);
-        self.follow_server_choice(&session, number).await?;
-        // Not written yet, and the running process is too far behind to reach it soon: restart
-        // there, as a far forward seek needs. Without this the request only waits, then refuses a
-        // segment the process was never going to produce. A process that has already ended is held
-        // then refused rather than restarted, so a player does not drive an endless relaunch.
-        if session.hls_written(number).is_none()
-            && !session.ended()
-            && !session.hls_will_reach(number)
-        {
-            let seen = session.current_generation();
-            let rung = session.current().map_or(0, |(_, rung, _)| rung);
-            self.restart(&session, seen, rung, number, Restart::Seek)
-                .await?;
-        }
-        let files = session
-            .wait_for(|| {
-                written_or_past_the_end(session.hls_written(number), || {
-                    session.past_the_end(0, number)
-                })
-            })
-            .await
-            .ok_or(TranscodeError::UnknownSegment)?;
+        let pending = session.want(number);
+        self.follow_server_choice(&session, &pending).await?;
+        let files = self
+            .shaped_segment(
+                &session,
+                &pending,
+                0,
+                || session.hls_written(number),
+                || session.hls_will_reach(number),
+            )
+            .await?;
         if !files.is_empty() {
             session.served(session.rung_answering(number), number);
         }
@@ -2103,6 +2193,7 @@ impl Transcoder {
         chunk: u32,
         asked_at: Instant,
     ) -> Result<(), TranscodeError> {
+        let pending = session.want(chunk);
         loop {
             let Some((running, _, _)) = session.current() else {
                 return Ok(());
@@ -2115,8 +2206,16 @@ impl Transcoder {
                 None => {
                     let seen = session.current_generation();
                     return self
-                        .restart(session, seen, rendition, chunk, Restart::ClientSwitch)
-                        .await;
+                        .restart(
+                            session,
+                            seen,
+                            rendition,
+                            chunk,
+                            Restart::ClientSwitch,
+                            pending.ticket,
+                        )
+                        .await
+                        .map(drop);
                 }
                 Some(wait) => tokio::time::sleep(wait.min(FILE_POLL)).await,
             }
@@ -2257,25 +2356,69 @@ impl Transcoder {
         if stream == 0 {
             Self::judge_delivery(&session);
         }
-        self.follow_server_choice(&session, number).await?;
-        if session.written_chunk(stream, number).is_none() && !session.will_reach(stream, number) {
-            let seen = session.current_generation();
-            let rung = session.current().map_or(0, |(_, rung, _)| rung);
-            self.restart(&session, seen, rung, number, Restart::Seek)
-                .await?;
-        }
-        let files = session
-            .wait_for(|| {
-                written_or_past_the_end(session.written_chunk(stream, number), || {
-                    session.past_the_end(stream, number)
-                })
-            })
-            .await
-            .ok_or(TranscodeError::UnknownSegment)?;
+        let pending = session.want(number);
+        self.follow_server_choice(&session, &pending).await?;
+        let files = self
+            .shaped_segment(
+                &session,
+                &pending,
+                stream,
+                || session.written_chunk(stream, number),
+                || session.will_reach(stream, number),
+            )
+            .await?;
         if stream == 0 && !files.is_empty() {
             session.served(session.rung_answering(number), number);
         }
         Ok(files)
+    }
+
+    /// Segment `pending` of a stream the server shapes, `stream` for DASH, once `written` finds
+    /// it. Whenever the running process will not `reach` it soon, it is restarted there, as a
+    /// far seek needs: when asked, and again if a seek for another request moved the process
+    /// past it meanwhile. A process that has ended is held then refused rather than restarted,
+    /// so that a player does not drive an endless relaunch. No file is a segment past the end
+    /// of the media.
+    async fn shaped_segment(
+        &self,
+        session: &Arc<Session>,
+        pending: &Pending<'_>,
+        stream: u32,
+        written: impl Fn() -> Option<PathBuf>,
+        reach: impl Fn() -> bool,
+    ) -> Result<Vec<PathBuf>, TranscodeError> {
+        let began = tokio::time::Instant::now();
+        loop {
+            let found =
+                written_or_past_the_end(written(), || session.past_the_end(stream, pending.number));
+            if let Some(files) = found {
+                return Ok(files);
+            }
+            if session.closed.load(Ordering::Acquire) {
+                return Err(TranscodeError::UnknownSegment);
+            }
+            let ended = session.ended();
+            if !ended && !reach() {
+                let seen = session.current_generation();
+                let rung = session.current().map_or(0, |(_, rung, _)| rung);
+                let (number, ticket) = (pending.number, pending.ticket);
+                if self
+                    .restart(session, seen, rung, number, Restart::Seek, ticket)
+                    .await?
+                {
+                    continue;
+                }
+            }
+            let limit = if ended {
+                HOLD_BEFORE_REFUSAL
+            } else {
+                WAIT_FOR_OUTPUT
+            };
+            if began.elapsed() >= limit {
+                return Err(TranscodeError::UnknownSegment);
+            }
+            tokio::time::sleep(FILE_POLL).await;
+        }
     }
 
     /// A segment of a stream whose player chooses the rung, `track` `None` for HLS. Served from
@@ -2294,6 +2437,7 @@ impl Transcoder {
         }
         let video = !matches!(track, Some(DashTrack::Audio));
         let asked_at = Instant::now();
+        let pending = session.want(number);
         let began = tokio::time::Instant::now();
         loop {
             if session.closed.load(Ordering::Acquire) {
@@ -2319,17 +2463,36 @@ impl Transcoder {
                 // A run that started at or before the segment and ended without it has reached
                 // the end of the media, or failed: restarting it would only fail again.
                 let exhausted = ended && start <= number;
-                if !exhausted && !session.chosen_will_reach(track, rendition, number) {
-                    self.restart(session, seen, rendition, number, Restart::Seek)
-                        .await?;
+                if !exhausted
+                    && !session.chosen_will_reach(track, rendition, number)
+                    && self
+                        .restart(
+                            session,
+                            seen,
+                            rendition,
+                            number,
+                            Restart::Seek,
+                            pending.ticket,
+                        )
+                        .await?
+                {
                     continue;
                 }
             } else {
                 let last = session.with_switching(|switching| switching.last_client_switch);
                 let upgrade = rendition < running;
-                if adapt::client_switch_wait(Instant::now(), asked_at, last, upgrade).is_none() {
-                    self.restart(session, seen, rendition, number, Restart::ClientSwitch)
-                        .await?;
+                if adapt::client_switch_wait(Instant::now(), asked_at, last, upgrade).is_none()
+                    && self
+                        .restart(
+                            session,
+                            seen,
+                            rendition,
+                            number,
+                            Restart::ClientSwitch,
+                            pending.ticket,
+                        )
+                        .await?
+                {
                     continue;
                 }
             }
@@ -3114,6 +3277,7 @@ mod tests {
         std::fs::create_dir_all(&directory).unwrap();
         Run {
             generation,
+            ticket: 0,
             rung,
             rendition: 0,
             start_chunk,
@@ -3138,7 +3302,7 @@ mod tests {
             changed: Notify::new(),
             closed: AtomicBool::new(false),
             process: Mutex::new(None),
-            restarting: tokio::sync::Mutex::new(()),
+            restarting: Arc::default(),
             last_used: Mutex::new(Instant::now()),
             switching: Mutex::new(Switching {
                 server: None,
@@ -3147,6 +3311,7 @@ mod tests {
                 last_video_chunk: None,
                 sent: None,
             }),
+            asked: Mutex::default(),
             subtitle: None,
         })
     }
@@ -3463,6 +3628,197 @@ mod tests {
             .await
             .unwrap();
         assert!(began.elapsed() < HOLD_BEFORE_REFUSAL);
+    }
+
+    #[test]
+    fn a_dash_run_reaches_the_chunks_within_the_margin_of_its_start_before_writing_any() {
+        let directory = scratch_directory();
+        let run = run_in(directory.join("run-0"), 0, 0, 10);
+        let session = session_with(chosen(Protocol::Dash), directory, vec![run]);
+        let margin = session.margin();
+        assert!(session.will_reach(0, 10));
+        // Otherwise a run started for one chunk restarts for the next, and back.
+        assert!(session.will_reach(0, 11));
+        assert!(session.will_reach(0, 10 + margin));
+        assert!(!session.will_reach(0, 11 + margin));
+        assert!(!session.will_reach(0, 9));
+    }
+
+    #[test]
+    fn a_seek_starts_at_the_earliest_segment_waited_for_within_the_margin_before_it() {
+        let session = session_writing_to(scratch_directory(), false);
+        let margin = session.margin();
+        let target = 100;
+        let _too_early = session.want(target - margin - 1);
+        assert_eq!(session.seek_start(target), target);
+        let _straddling = session.want(target - margin);
+        let _between = session.want(target - 1);
+        let _later = session.want(target + 1);
+        assert_eq!(session.seek_start(target), target - margin);
+    }
+
+    #[test]
+    fn a_request_the_player_gave_up_on_draws_no_seek_back_to_it() {
+        let session = session_writing_to(scratch_directory(), false);
+        let given_up = session.want(99);
+        assert_eq!(session.seek_start(100), 99);
+        drop(given_up);
+        assert_eq!(session.seek_start(100), 100);
+    }
+
+    /// A transcoder whose processes cannot start: a restart that gets as far as launching one
+    /// fails with [`TranscodeError::Spawn`], after creating the run's directory.
+    fn without_process() -> Transcoder {
+        Transcoder::new(Config {
+            binary: scratch_directory().join("no-transcoder"),
+            ..Config::default()
+        })
+    }
+
+    /// A fixed HLS stream whose process, started with the session, has finished segment 0.
+    fn hls_from_start() -> Arc<Session> {
+        let directory = scratch_directory();
+        let mut run = run_in(directory.join("run-0"), 0, 0, 0);
+        run.segments.insert(
+            0,
+            Announced {
+                start: 0.0,
+                seconds: 10.0,
+                finished: true,
+            },
+        );
+        session_with(request(AudioAction::Copy), directory, vec![run])
+    }
+
+    /// What a seek for another request leaves: a run started at `start_chunk` for the request
+    /// numbered `ticket`.
+    fn seek_elsewhere(session: &Session, start_chunk: u32, ticket: u64) {
+        let run = Run {
+            ticket,
+            ..run_in(session.directory.join("run-1"), 1, 0, start_chunk)
+        };
+        session.with_progress(|progress| progress.runs.push(run));
+    }
+
+    #[tokio::test]
+    async fn a_segment_an_earlier_seek_moved_past_restarts_the_process_there() {
+        let transcoder = Arc::new(without_process());
+        let session = hls_from_start();
+        let number = session.margin();
+        assert!(session.hls_will_reach(number));
+        register(&transcoder, Arc::clone(&session));
+        let asking = Arc::clone(&transcoder);
+        let request = tokio::spawn(async move { asking.session_segment("known", 0, number).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // A seek asked for before it, whose restart had not counted it.
+        seek_elsewhere(&session, number + 1, 0);
+        let restarted = tokio::time::timeout(Duration::from_secs(5), request)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(restarted, Err(TranscodeError::Spawn(_))));
+        assert!(session.directory.join("run-2").exists());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_segment_a_later_seek_moved_past_waits_rather_than_take_the_process_back() {
+        let transcoder = Arc::new(without_process());
+        let session = hls_from_start();
+        let number = session.margin();
+        register(&transcoder, Arc::clone(&session));
+        let asking = Arc::clone(&transcoder);
+        let began = tokio::time::Instant::now();
+        let request = tokio::spawn(async move { asking.session_segment("known", 0, number).await });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        seek_elsewhere(&session, number + 1, u64::MAX);
+        let refused = request.await.unwrap();
+        assert!(matches!(refused, Err(TranscodeError::UnknownSegment)));
+        assert!(began.elapsed() >= WAIT_FOR_OUTPUT);
+        assert!(!session.directory.join("run-2").exists());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_seek_dropped_before_its_turn_restarts_nothing() {
+        let transcoder = without_process();
+        let session = session_writing_to(scratch_directory(), false);
+        let turn = Arc::clone(&session.restarting).lock_owned().await;
+        let pending = session.want(50);
+        let seek = transcoder.restart(&session, Some(0), 0, 50, Restart::Seek, pending.ticket);
+        assert!(tokio::time::timeout(Duration::from_secs(1), seek)
+            .await
+            .is_err());
+        drop(pending);
+        drop(turn);
+        assert!(session.restarting.try_lock().is_ok());
+        assert_eq!(session.current_generation(), Some(0));
+        assert!(!session.directory.join("run-1").exists());
+    }
+
+    /// A session whose process, slow to die, marks its run ended once told to stop.
+    fn running_slow_to_stop() -> Arc<Session> {
+        let session = session_writing_to(scratch_directory(), false);
+        let stop = Arc::new(Notify::new());
+        let stopping = Arc::clone(&stop);
+        let supervised = Arc::clone(&session);
+        let task = tokio::spawn(async move {
+            stopping.notified().await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            supervised.with_progress(|progress| progress.runs[0].ended = true);
+        });
+        session.with_process(|process| {
+            *process = Some(Process {
+                generation: 0,
+                started: Instant::now(),
+                stop,
+                task: Some(task),
+            });
+        });
+        session
+    }
+
+    #[tokio::test]
+    async fn a_restart_begun_goes_through_once_its_request_is_dropped() {
+        let transcoder = without_process();
+        let session = running_slow_to_stop();
+        let pending = session.want(50);
+        let seek = transcoder.restart(&session, Some(0), 0, 50, Restart::Seek, pending.ticket);
+        // Dropped while the old process dies, between its stop and the launch.
+        assert!(tokio::time::timeout(Duration::from_millis(50), seek)
+            .await
+            .is_err());
+        drop(pending);
+        let launched = session.directory.join("run-1");
+        let began = Instant::now();
+        while !launched.exists() && began.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(launched.exists());
+        assert!(session.ended());
+    }
+
+    #[tokio::test]
+    async fn a_restart_whose_request_is_dropped_before_it_begins_stops_nothing() {
+        let transcoder = without_process();
+        let session = running_slow_to_stop();
+        let pending = session.want(50);
+        let seek = transcoder.restart(&session, Some(0), 0, 50, Restart::Seek, pending.ticket);
+        // Polled once, without yielding: its turn taken and the replacement handed over, which
+        // this single thread has not run yet when the request goes.
+        let mut seek = Box::pin(seek);
+        std::future::poll_fn(|cx| {
+            assert!(std::future::Future::poll(seek.as_mut(), cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(seek);
+        drop(pending);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!session.ended());
+        assert!(session.with_process(|process| process
+            .as_ref()
+            .is_some_and(|process| process.task.is_some())));
+        assert!(!session.directory.join("run-1").exists());
+        assert!(session.restarting.try_lock().is_ok());
     }
 
     #[test]
