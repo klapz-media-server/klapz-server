@@ -276,21 +276,72 @@ fn produced(
 struct Picture {
     index: u32,
     codec: Option<String>,
+    range: Range,
+}
+
+/// How a picture's brightness is coded, as far as drawing it as an SDR image goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Range {
+    /// SDR, or what cannot be brought to it here: Dolby Vision with no base layer another
+    /// decoder reads (profile 5), drawn as decoded.
+    AsIs,
+    Pq,
+    Hlg,
+}
+
+impl Range {
+    /// As the transcoder decides it: Dolby Vision by its base layer, the rest by transfer.
+    fn of(video: Option<&report::VideoTrack>) -> Self {
+        let Some(video) = video else {
+            return Self::AsIs;
+        };
+        if let Some(dolby_vision) = &video.dolby_vision {
+            return match dolby_vision.bl_compatibility_id {
+                1 | 6 => Self::Pq,
+                4 => Self::Hlg,
+                _ => Self::AsIs,
+            };
+        }
+        match video.color_transfer.as_deref() {
+            Some("smpte2084") => Self::Pq,
+            Some("arib-std-b67") => Self::Hlg,
+            _ => Self::AsIs,
+        }
+    }
 }
 
 impl Picture {
     /// `None` for a file without one.
     async fn of(tools: &Tools, path: &Path) -> Result<Option<Self>, ScanError> {
-        Ok(probe::tracks(tools, path)
-            .await?
+        Ok(Self::among(probe::tracks(tools, path).await?))
+    }
+
+    fn among(tracks: Vec<report::Track>) -> Option<Self> {
+        tracks
             .into_iter()
             .find(|track| {
                 track.kind == report::TrackKind::Video && !track.disposition.attached_picture
             })
             .map(|track| Self {
                 index: track.index,
+                range: Range::of(track.video.as_ref()),
                 codec: track.codec,
-            }))
+            })
+    }
+
+    /// The filters drawing an HDR picture as SDR, each preceded by a comma, to follow scaling
+    /// where they cost least; empty for SDR. Without them a JPEG holds the PQ or HLG
+    /// signal read as BT.709: grey and washed out. ffmpeg-plex's `tonemap` reads P010 in PQ
+    /// and writes BT.709, with the transcoder's default curve; HLG is brought to PQ first.
+    fn to_sdr(&self) -> &'static str {
+        match self.range {
+            Range::AsIs => "",
+            Range::Pq => ",format=p010le,tonemap=tonemap=hable:desat=0",
+            Range::Hlg => {
+                ",zscale=transfer=smpte2084:primaries=bt2020:matrix=bt2020nc:npl=1000,\
+                 format=p010le,tonemap=tonemap=hable:desat=0"
+            }
+        }
     }
 
     /// The input options naming the decoder to read it with, to go before `-i`. ffmpeg's own
@@ -337,14 +388,169 @@ mod tests {
         let picture = |codec: &str| Picture {
             index: 2,
             codec: Some(codec.to_owned()),
+            range: Range::AsIs,
         };
         assert_eq!(picture("av1").decoder(), ["-codec:2", "libdav1d"]);
         assert!(picture("h264").decoder().is_empty());
         assert!(Picture {
             index: 0,
-            codec: None
+            codec: None,
+            range: Range::AsIs,
         }
         .decoder()
         .is_empty());
+    }
+
+    /// The tracks ffprobe printed for a file of the reference's library
+    /// (`tests/fixtures/samples`).
+    #[allow(clippy::unwrap_used)] // A fixture that cannot be read is the test failing.
+    fn sample(name: &str) -> Vec<report::Track> {
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/samples")
+            .join(name);
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(sample.join("file.json")).unwrap()).unwrap();
+        let identity = serde_json::from_value(file["file"].clone()).unwrap();
+        let output = std::fs::read(sample.join("ffprobe.json")).unwrap();
+        probe::analysis_from_ffprobe(&output, identity)
+            .unwrap()
+            .tracks
+    }
+
+    #[allow(clippy::unwrap_used)] // Every sample here has a picture.
+    fn picture_of(name: &str) -> Picture {
+        Picture::among(sample(name)).unwrap()
+    }
+
+    const PQ_TO_SDR: &str = ",format=p010le,tonemap=tonemap=hable:desat=0";
+
+    #[test]
+    fn sdr_is_drawn_as_decoded() {
+        for name in [
+            // BT.709 stated.
+            "fleabag-s02e01-repack-1080p-hdtv-h264-plutonium",
+            // No transfer stated.
+            "jurassic-world-fallen-kingdom-2018-multi-truefrench-1080p",
+            // BT.601.
+            "s01e03-bombad-bounty",
+        ] {
+            let picture = picture_of(name);
+            assert_eq!(picture.range, Range::AsIs, "{name}");
+            assert_eq!(picture.to_sdr(), "", "{name}");
+        }
+    }
+
+    #[test]
+    fn hdr10_is_tone_mapped() {
+        let picture = picture_of("i-am-groot-s01e02-4k-multi-2160p-hdr-web-h265-extreme");
+        assert_eq!(picture.range, Range::Pq);
+        assert_eq!(picture.to_sdr(), PQ_TO_SDR);
+    }
+
+    #[test]
+    fn dolby_vision_over_hdr10_is_tone_mapped_from_its_base_layer() {
+        for (name, profile, base_layer) in [
+            (
+                "chernobyl-2019-s01-e04-2160p-uhd-dolby-vision-remux-hdr-hevc",
+                7,
+                6,
+            ),
+            (
+                "the-bikeriders-2023-hybrid-multi-vff-2160p-10bit-4klight-dv",
+                8,
+                1,
+            ),
+            (
+                "star-trek-discovery-s03e10-multi-hdr-dv-1080p-web-h265-fw",
+                8,
+                1,
+            ),
+        ] {
+            let tracks = sample(name);
+            let dolby_vision = tracks
+                .iter()
+                .find_map(|track| track.video.as_ref()?.dolby_vision)
+                .map(|record| (record.profile, record.bl_compatibility_id));
+            assert_eq!(dolby_vision, Some((profile, base_layer)), "{name}");
+            let picture = Picture::among(tracks);
+            assert_eq!(
+                picture.map(|picture| picture.to_sdr()),
+                Some(PQ_TO_SDR),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cover_is_not_the_picture_tone_mapped() {
+        // Dolby Vision 8.1, with a PNG cover as its last video track.
+        let picture = picture_of("devil-in-ohio-s01e07-par-le-sang-1080p-dv-hdr-x265-amen");
+        assert_eq!((picture.index, picture.range), (0, Range::Pq));
+    }
+
+    /// No file of the reference's library is HLG, Dolby Vision 5, 8.2 or 8.4: each is the
+    /// HDR10 sample's track with only what tells them apart changed.
+    #[test]
+    fn hlg_and_the_other_dolby_vision_profiles_follow_their_base_layer() {
+        #[allow(clippy::unwrap_used)] // The sample has a video track.
+        let hdr10 = || {
+            sample("i-am-groot-s01e02-4k-multi-2160p-hdr-web-h265-extreme")
+                .into_iter()
+                .find_map(|track| track.video)
+                .unwrap()
+        };
+        let range_with = |change: &dyn Fn(&mut report::VideoTrack)| {
+            let mut video = hdr10();
+            change(&mut video);
+            Range::of(Some(&video))
+        };
+        let dolby_vision = |profile, base_layer| report::DolbyVision {
+            version_major: 1,
+            version_minor: 0,
+            profile,
+            level: 6,
+            rpu_present: true,
+            el_present: false,
+            bl_present: base_layer != 0,
+            bl_compatibility_id: base_layer,
+        };
+
+        assert_eq!(
+            range_with(&|video| video.color_transfer = Some("arib-std-b67".to_owned())),
+            Range::Hlg
+        );
+        // 8.4: an HLG base layer, which the track states as its transfer too.
+        assert_eq!(
+            range_with(&|video| {
+                video.color_transfer = Some("arib-std-b67".to_owned());
+                video.dolby_vision = Some(dolby_vision(8, 4));
+            }),
+            Range::Hlg
+        );
+        // 8.2: an SDR base layer.
+        assert_eq!(
+            range_with(&|video| {
+                video.color_transfer = Some("bt709".to_owned());
+                video.dolby_vision = Some(dolby_vision(8, 2));
+            }),
+            Range::AsIs
+        );
+        // 5: no base layer another decoder reads, whatever the transfer says.
+        assert_eq!(
+            range_with(&|video| video.dolby_vision = Some(dolby_vision(5, 0))),
+            Range::AsIs
+        );
+        assert_eq!(Range::of(None), Range::AsIs);
+
+        let hlg = Picture {
+            index: 0,
+            codec: Some("hevc".to_owned()),
+            range: Range::Hlg,
+        };
+        assert_eq!(
+            hlg.to_sdr(),
+            ",zscale=transfer=smpte2084:primaries=bt2020:matrix=bt2020nc:npl=1000,\
+             format=p010le,tonemap=tonemap=hable:desat=0"
+        );
     }
 }

@@ -79,6 +79,9 @@ reads is `.plexignore` (`MAX_IGNORE_FILE`).
   frame instead, several times faster.
 - What decodes a file's video (BIF, frame signals, posters, chapter images) names libdav1d for
   AV1 on that track (`engine::Picture`): ffmpeg's own AV1 decoder only drives hardware.
+  Every picture drawn from it (BIF, posters, chapter images) is tone-mapped when HDR
+  (`Picture::to_sdr`, after scaling: the transcoder's default `tonemap`, HLG through `zscale`);
+  Dolby Vision profile 5 stays as decoded. Frame signals are not.
 - Subtitles and thumbnails go through `MediaExtractor` and live on disk by content hash, not in
   storage (`server::extracts`, `KLAPZ_EXTRACTS_DIR`), built in a working directory and moved in
   whole; found there, not made again for any copy; no content hash, no extraction.
