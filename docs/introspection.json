@@ -3656,6 +3656,18 @@
               "deprecationReason": null
             },
             {
+              "name": "previewThumbnailUrl",
+              "description": "The seeking thumbnail at the point the viewing stopped, a picture of where it resumes:\na `PreviewThumbnails` address with its time, from the file the item resumes in. Null\nfor an entry not started (`UP_NEXT`), and when that file has no thumbnails yet; a\nclient then shows the item's artwork.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
               "name": "cursor",
               "description": "A cursor for use in pagination",
               "args": [],

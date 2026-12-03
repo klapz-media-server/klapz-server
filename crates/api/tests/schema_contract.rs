@@ -1743,6 +1743,57 @@ async fn a_file_names_its_seeking_thumbnails_once_they_are_made() {
 }
 
 #[tokio::test]
+async fn a_film_in_progress_shows_where_it_stopped_once_its_thumbnails_are_made() {
+    const HASH: &str = "c5b0fb2bb2e3e561c5b2b74baa00c9fc662c5967";
+    let scans = Arc::new(klapz_core::testing::RecordedScans::default());
+    let (version, mut file, tracks) = soul_media();
+    file.content_hash = Some(HASH.to_owned());
+    let schema =
+        serving_with(
+            Arc::default(),
+            InMemoryMetadata::new(vec![item(577_986, 4, ItemKind::Movie, "Soul", None)])
+                .with_media(vec![version], vec![file], tracks),
+            Arc::clone(&scans),
+        );
+    let report = format!(
+        r#"mutation {{ reportViewing(input: {{ itemId: "{}", playbackId: "p", positionMs: 120900, durationMs: 6031567 }}) {{ outcome }} }}"#,
+        GlobalId::encode("Item", 577_986)
+    );
+    let reported = schema.execute(as_owner(report)).await;
+    assert!(reported.errors.is_empty(), "{:?}", reported.errors);
+
+    let preview = || async {
+        let response = schema
+            .execute(as_owner(
+                "{ continueWatching(first: 10) { edges { reason previewThumbnailUrl } } }",
+            ))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = serde_json::to_value(response.data).unwrap();
+        assert_eq!(
+            data["continueWatching"]["edges"][0]["reason"],
+            "IN_PROGRESS"
+        );
+        data["continueWatching"]["edges"][0]["previewThumbnailUrl"].clone()
+    };
+    assert_eq!(
+        preview().await,
+        Value::Null,
+        "no thumbnails: the artwork stands"
+    );
+
+    scans.previews.lock().unwrap().insert(
+        HASH.to_owned(),
+        klapz_core::scan::PreviewThumbnails {
+            picture_count: 3_016,
+            interval_ms: 2_000,
+        },
+    );
+    // Snapped to the nearest picture, so that every position near it asks one address.
+    assert_eq!(preview().await, format!("/previews/{HASH}/120000"));
+}
+
+#[tokio::test]
 async fn a_file_not_read_yet_is_read_before_its_stream_starts() {
     let engine = Arc::new(klapz_core::testing::StubStreams::default());
     let scans = Arc::new(klapz_core::testing::RecordedScans::default());
