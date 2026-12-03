@@ -1427,8 +1427,20 @@ fn dash_manifest(manifest: &DashManifest<'_>) -> String {
          \t\t\t</SegmentTemplate>",
         segment = manifest.segment_seconds
     );
-    let copied_codecs =
-        representation_attribute(manifest.written, 0, "codecs").unwrap_or(ENCODED_VIDEO_CODECS);
+    // A transcoder that cannot name a copy's codecs writes them empty (HEVC copied from
+    // Matroska, before klapz-ffmpeg read its hvcC), and a player drops a representation it
+    // cannot name. Beside encodes, the copy is left out: announcing it would only hide it.
+    let copied_codecs = match representation_attribute(manifest.written, 0, "codecs") {
+        Some("") => None,
+        written => Some(written.unwrap_or(ENCODED_VIDEO_CODECS)),
+    };
+    let encodes = manifest.pictures.iter().any(|picture| !picture.copied);
+    if copied_codecs.is_none() && manifest.pictures.iter().any(|picture| picture.copied) {
+        tracing::warn!(
+            beside_encodes = encodes,
+            "the transcoder named no codecs for the copied video"
+        );
+    }
     let audio_codecs =
         representation_attribute(manifest.written, 1, "codecs").unwrap_or("mp4a.40.2");
     let sampling =
@@ -1442,10 +1454,11 @@ fn dash_manifest(manifest: &DashManifest<'_>) -> String {
         .unwrap_or("2");
     let mut videos = String::new();
     for (rendition, picture) in manifest.pictures.iter().enumerate() {
-        let codecs = if picture.copied {
-            copied_codecs
-        } else {
-            ENCODED_VIDEO_CODECS
+        let codecs = match (picture.copied, copied_codecs) {
+            (false, _) => ENCODED_VIDEO_CODECS,
+            (true, Some(codecs)) => codecs,
+            (true, None) if encodes => continue,
+            (true, None) => "",
         };
         // Writing to a `String` cannot fail.
         let _ = write!(
@@ -2015,6 +2028,42 @@ mod tests {
         ));
         // In the same adaptation set, one template for both.
         assert_eq!(text.matches("<AdaptationSet").count(), 2);
+    }
+
+    #[test]
+    fn a_copy_the_transcoder_could_not_name_is_left_out_beside_encodes() {
+        // As ffmpeg wrote it for HEVC copied from Matroska before it read hvcC.
+        const UNNAMED: &str = r#"<Representation id="0" mimeType="video/mp4" codecs="" bandwidth="19337522" width="3840">
+<Representation id="1" mimeType="audio/mp4" codecs="mp4a.40.2" bandwidth="256000" audioSamplingRate="48000">"#;
+        let encoded = Picture {
+            video_bandwidth: 7_393_000,
+            width: 1920,
+            height: 1080,
+            copied: false,
+        };
+        let manifest = |pictures: &[Picture]| {
+            dash_manifest(&DashManifest {
+                address: &address(),
+                duration_ms: 1_552_544,
+                segment_seconds: 5,
+                pictures,
+                audio_bandwidth: 256_000,
+                audio_copied: false,
+                written: UNNAMED,
+                subtitle: None,
+                markers: &[],
+                chapters: &[],
+            })
+        };
+        let text = manifest(&[COPIED, encoded]);
+        assert!(!text.contains("klapz:delivery=\"remux\""));
+        assert!(!text.contains("codecs=\"\""));
+        // The encode keeps its id, which names its segments.
+        assert!(
+            text.contains(r#"<Representation id="1" mimeType="video/mp4" codecs="avc1.640028""#)
+        );
+        // A copy alone is all there is to announce.
+        assert!(manifest(&[COPIED]).contains(r#"id="0" mimeType="video/mp4" codecs="""#));
     }
 
     #[test]
