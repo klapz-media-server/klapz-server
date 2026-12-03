@@ -13,7 +13,7 @@
 //! The queue is storage's, so it outlives the process: what a stopped server did not do is
 //! done when it starts again. A task turned off stays queued, and is done once turned on.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -25,9 +25,9 @@ use crate::ids::{PartId, SectionId};
 use crate::library::LibraryRepository;
 use crate::now_epoch;
 use crate::scan::{
-    Activity, ActivityId, AnalysisProgress, AnalyzeError, ContentHash, Extraction, MediaAnalyzer,
-    MediaExtractor, MediaTask, PreviewFrames, PreviewThumbnails, QueueFilter, QueuedFile,
-    ScanError, ScanRepository, Stored, TaskScope, TaskSwitch,
+    Activities, Activity, ActivityWork, AnalysisProgress, AnalyzeError, ContentHash, Extraction,
+    MediaAnalyzer, MediaExtractor, MediaTask, PreviewFrames, PreviewThumbnails, QueueFilter,
+    QueuedFile, ScanError, ScanRepository, Stored, TaskScope, TaskSwitch,
 };
 use crate::settings::{self, SettingsRepository};
 
@@ -59,6 +59,7 @@ struct Shared {
     files: Arc<dyn LibraryFiles>,
     tools: AnalysisTools,
     state: Mutex<State>,
+    activities: Activities,
     wake: Notify,
     on_demand: Semaphore,
 }
@@ -73,9 +74,6 @@ struct State {
     paused: HashMap<SectionId, Option<String>>,
     /// Why no file can be read at all: the tools are missing.
     unavailable: Option<String>,
-    /// What is being done to a file now, the queue's tasks and a player's reads alike.
-    activities: BTreeMap<ActivityId, Activity>,
-    last_activity: i64,
 }
 
 #[derive(Debug)]
@@ -107,6 +105,7 @@ impl BackgroundAnalysis {
                 files,
                 tools,
                 state: Mutex::default(),
+                activities: Activities::default(),
                 wake: Notify::new(),
                 on_demand: Semaphore::new(ON_DEMAND),
             }),
@@ -319,7 +318,16 @@ impl BackgroundAnalysis {
 
     /// What is being done to files now, oldest first.
     pub(crate) fn activities(&self) -> Vec<Activity> {
-        self.shared.lock().activities.values().cloned().collect()
+        self.shared.activities.under_way()
+    }
+
+    /// Where the activities of files are listed, which other background work shares.
+    pub(crate) fn activity_log(&self) -> Activities {
+        self.shared.activities.clone()
+    }
+
+    pub(crate) fn settings(&self) -> Arc<dyn SettingsRepository> {
+        Arc::clone(&self.shared.tools.settings)
     }
 
     /// Why the library's files are not being read, when something is wrong.
@@ -448,21 +456,15 @@ impl Shared {
     }
 
     /// Lists the task as under way until the guard is dropped, however the work ends.
-    fn begin(&self, file: &QueuedFile, now: i64) -> Running<'_> {
-        let mut state = self.lock();
-        state.last_activity += 1;
-        let id = ActivityId::new(state.last_activity);
-        state.activities.insert(
-            id,
-            Activity {
-                id,
+    fn begin(&self, file: &QueuedFile, now: i64) -> crate::scan::Running {
+        self.activities.begin(
+            file.section,
+            ActivityWork::File {
                 task: file.task,
-                section: file.section,
                 part: file.part,
-                started_at: now,
             },
-        );
-        Running { shared: self, id }
+            now,
+        )
     }
 
     /// Makes the task's files, unless they are kept already. A failure that is the file's
@@ -615,17 +617,6 @@ impl Drop for Done {
     fn drop(&mut self) {
         self.shared.lock().busy.remove(&self.part);
         self.shared.wake.notify_one();
-    }
-}
-
-struct Running<'a> {
-    shared: &'a Shared,
-    id: ActivityId,
-}
-
-impl Drop for Running<'_> {
-    fn drop(&mut self) {
-        self.shared.lock().activities.remove(&self.id);
     }
 }
 
@@ -1563,24 +1554,36 @@ mod tests {
         let first = analysis.activities();
         assert_eq!(first.len(), 1);
         assert_eq!(
-            (first[0].task, first[0].section, first[0].part),
-            (MediaTask::Headers, FILMS, PartId::new(1))
+            (first[0].section, first[0].work),
+            (
+                FILMS,
+                ActivityWork::File {
+                    task: MediaTask::Headers,
+                    part: PartId::new(1)
+                }
+            )
         );
 
         // The first file's headers stored, its packets are measured beside the second's
         // headers, oldest first.
         gate.notify_waiters();
         settle().await;
-        let second: Vec<(MediaTask, PartId)> = analysis
+        let second: Vec<ActivityWork> = analysis
             .activities()
             .iter()
-            .map(|activity| (activity.task, activity.part))
+            .map(|activity| activity.work)
             .collect();
         assert_eq!(
             second,
             [
-                (MediaTask::Headers, PartId::new(2)),
-                (MediaTask::Packets, PartId::new(1)),
+                ActivityWork::File {
+                    task: MediaTask::Headers,
+                    part: PartId::new(2)
+                },
+                ActivityWork::File {
+                    task: MediaTask::Packets,
+                    part: PartId::new(1)
+                },
             ]
         );
         assert!(analysis.activities()[0].id > first[0].id);

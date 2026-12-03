@@ -304,8 +304,8 @@ impl Library {
     }
 
     /// Whether a scan of this library is running now (`scanLibrary`): its folders being
-    /// walked, or what it found being matched. Reading the files it found goes on after it,
-    /// in `analysis`.
+    /// walked. Matching what it found and reading its files go on after it, the latter in
+    /// `analysis`.
     #[allow(
         clippy::unused_async,
         reason = "async-graphql requires resolvers taking a context to be async"

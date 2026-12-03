@@ -142,10 +142,23 @@ fn record(
     }
 }
 
-/// TVDB's *Fringe*, reduced to the episode the library holds.
+/// TVDB's *Fringe*, reduced to the episode the library holds, and to the next one with `spare`;
+/// the one after once it has `aired`.
 #[derive(Debug, Default)]
 struct FakeTvdb {
     searches: AtomicUsize,
+    fetches: AtomicUsize,
+    spare: bool,
+    aired: AtomicBool,
+}
+
+fn fringe_episode(id: &str, position: i32, french: &str) -> SourceRecord {
+    record(
+        ItemKind::Episode,
+        id,
+        Some(position),
+        vec![text("en", id), text("fr", french)],
+    )
 }
 
 #[async_trait::async_trait]
@@ -165,6 +178,7 @@ impl MetadataSource for FakeTvdb {
     }
 
     async fn fetch(&self, provider_id: &str) -> Result<SourceRecord, AgentError> {
+        self.fetches.fetch_add(1, Ordering::SeqCst);
         let mut episode = record(
             ItemKind::Episode,
             "3971331",
@@ -180,6 +194,16 @@ impl MetadataSource for FakeTvdb {
         });
         let mut season = record(ItemKind::Season, "40000", Some(3), Vec::new());
         season.children.push(episode);
+        if self.spare {
+            season
+                .children
+                .push(fringe_episode("3971332", 20, "La Nuit des fleurs"));
+        }
+        if self.aired.load(Ordering::SeqCst) {
+            season
+                .children
+                .push(fringe_episode("3971333", 21, "Le Retour de Peter"));
+        }
         let mut show = record(
             ItemKind::Show,
             provider_id,
@@ -333,6 +357,91 @@ async fn a_refresh_fetches_the_same_record_again_without_searching() {
             .await
             .unwrap(),
         3
+    );
+}
+
+async fn match_series(repository: &SqlSourceMetadataRepository, tvdb: &Arc<FakeTvdb>) -> usize {
+    let report = match_library(
+        repository,
+        &sources(Arc::clone(tvdb)),
+        None,
+        None,
+        SectionId::new(SECTION),
+        false,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    report.matched.iter().map(|matched| matched.children).sum()
+}
+
+/// An episode file found after its series was matched, as the next scan finds it.
+async fn found_later(connection: &DatabaseConnection, id: i64, position: i32) {
+    write::insert_items(
+        connection,
+        vec![item(id, "episode", Some(SEASON), None, position)],
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_episode_found_later_takes_its_record_from_storage_without_asking_tvdb() {
+    let connection = seeded().await;
+    let repository = SqlSourceMetadataRepository::new(connection.clone());
+    let tvdb = Arc::new(FakeTvdb {
+        spare: true,
+        ..FakeTvdb::default()
+    });
+    assert_eq!(match_series(&repository, &tvdb).await, 2);
+
+    found_later(&connection, 13, 20).await;
+    assert_eq!(
+        match_series(&repository, &tvdb).await,
+        2,
+        "the episode and the season holding it"
+    );
+    let episode = metadata_item::Entity::find_by_id(13)
+        .one(&connection)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(episode.title.as_deref(), Some("La Nuit des fleurs"));
+    assert_eq!(episode.guid, "klapz://episode/tvdb-3971332");
+    assert_eq!(tvdb.fetches.load(Ordering::SeqCst), 1, "read from storage");
+    assert_eq!(tvdb.searches.load(Ordering::SeqCst), 1);
+
+    assert_eq!(match_series(&repository, &tvdb).await, 0, "nothing is left");
+}
+
+#[tokio::test]
+async fn an_episode_aired_since_the_series_was_fetched_fetches_it_again() {
+    let connection = seeded().await;
+    let repository = SqlSourceMetadataRepository::new(connection.clone());
+    let tvdb = Arc::new(FakeTvdb::default());
+    match_series(&repository, &tvdb).await;
+
+    found_later(&connection, 14, 21).await;
+    match_series(&repository, &tvdb).await;
+    assert_eq!(tvdb.fetches.load(Ordering::SeqCst), 2, "fetched again");
+    assert_eq!(
+        guid_of(&connection, 14).await,
+        "local://14",
+        "not listed yet: tried again at the next scan"
+    );
+
+    tvdb.aired.store(true, Ordering::SeqCst);
+    match_series(&repository, &tvdb).await;
+    assert_eq!(tvdb.fetches.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        guid_of(&connection, 14).await,
+        "klapz://episode/tvdb-3971333"
+    );
+    assert_eq!(
+        tvdb.searches.load(Ordering::SeqCst),
+        1,
+        "never searched again"
     );
 }
 

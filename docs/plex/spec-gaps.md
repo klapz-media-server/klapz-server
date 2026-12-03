@@ -1035,8 +1035,11 @@ element is the spec's (`uuid`, `type`, `cancellable`, `userID`, `title`, `subtit
   reference's activity for a new item whose media it analyzes, titled `Analyzing Media` and
   `Deep Analysis` as its binary names them; thumbnails as `media.generate.bif`, *Generating
   video preview thumbnails*. The reference has no activity for extracting subtitles, so ours is
-  `subtitle.download`, *Extracting Subtitles*: the only subtitle type Plex Web shows. `subtitle`
-  names the film, or the episode as the spec's example does, `Firefly S01 E05`.
+  `subtitle.download`, *Extracting Subtitles*: the only subtitle type Plex Web shows. Matching a
+  film or a series is `library.update.item.metadata` too, *Updating Metadata*, the step the
+  reference's activity for a new item reaches once its agent runs (`scanner/discovery.md`); ours
+  is one activity per item, not a step of the analysis'. `subtitle` names the film or series,
+  or the episode as the spec's example does, `Firefly S01 E05`.
 - **`uuid` is the activity's number** on the official API, not a UUID; clients only compare it.
   `userID` is 1, the owner of the server the caller sees. `progress` is `-1`, which the spec
   reads as indeterminate: none of this work reports how far it is.

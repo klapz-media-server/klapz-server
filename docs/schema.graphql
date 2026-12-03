@@ -105,15 +105,17 @@ type Activity implements Node {
 	"""
 	kind: ActivityKind!
 	"""
-	The library of the file.
+	The library of the file or the item.
 	"""
 	library: Library
 	"""
-	The file worked on. Null once it is gone from the library.
+	The file worked on. Null once it is gone from the library, and for work on an item,
+	`METADATA_MATCHING`.
 	"""
 	file: MediaFile
 	"""
-	The film or episode the file is a version of. Null once it is gone from the library.
+	The film or episode the file is a version of, or the film or series being matched.
+	Null once it is gone from the library.
 	"""
 	item: Item
 	"""
@@ -152,7 +154,7 @@ type ActivityEdge {
 }
 
 """
-What an activity does to its file.
+What an activity does: to a file, or to a film or a series.
 """
 enum ActivityKind {
 	"""
@@ -172,6 +174,13 @@ enum ActivityKind {
 	Making the thumbnails a player shows while seeking (a BIF).
 	"""
 	PREVIEW_THUMBNAILS
+	"""
+	Matching a film or a series against its library's metadata provider, its seasons and
+	episodes with it: searching it, fetching its record, downloading its images. What a
+	scan finds without a record is matched once the scan has listed it, as many at once as
+	the `matching.concurrency` setting says. Not done on files: `runMediaTasks` refuses it.
+	"""
+	METADATA_MATCHING
 }
 
 """
@@ -6273,8 +6282,8 @@ type Library implements Node {
 	scannedAt: DateTime
 	"""
 	Whether a scan of this library is running now (`scanLibrary`): its folders being
-	walked, or what it found being matched. Reading the files it found goes on after it,
-	in `analysis`.
+	walked. Matching what it found and reading its files go on after it, the latter in
+	`analysis`.
 	"""
 	scanning: Boolean!
 	"""
@@ -11046,6 +11055,10 @@ enum RunMediaTasksErrorCode {
 	The library is of a kind whose files this server does not read: music, photos.
 	"""
 	UNSUPPORTED_KIND
+	"""
+	A kind of work that is not done on files was asked for: `METADATA_MATCHING`.
+	"""
+	NOT_A_FILE_TASK
 }
 
 """
@@ -11065,7 +11078,7 @@ input RunMediaTasksInput {
 	"""
 	What to do to each file; `MEDIA_ANALYSIS` when absent. Reading a file's headers again
 	queues what they call for, as a scan does: its packets, subtitles and thumbnails, where
-	the library's settings turn them on.
+	the library's settings turn them on. `METADATA_MATCHING` is refused.
 	"""
 	kinds: [ActivityKind!]
 }

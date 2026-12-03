@@ -82,8 +82,9 @@ reads is `.plexignore` (`MAX_IGNORE_FILE`).
 - Subtitles and thumbnails go through `MediaExtractor` and live on disk by content hash, not in
   storage (`server::extracts`, `KLAPZ_EXTRACTS_DIR`), built in a working directory and moved in
   whole; found there, not made again for any copy; no content hash, no extraction.
-- Each task, the queue's or a player's read, is an `Activity` while it runs
-  (`ScanControl::activities`, `activities` on the official API, for a library's admins), gone
+- Each task, the queue's or a player's read, and each item being matched is an `Activity`
+  while it runs (`ActivityWork::{File, Matching}`, one id sequence in `scan::Activities`;
+  `ScanControl::activities`, `activities` on the official API, for a library's admins), gone
   when its work ends, aborted included.
 - **On demand**: `runMediaTasks` (a library, a film, an episode, a season or a series; Plex's
   `…/analyze` and `…/index`) queues tasks marked `requested` (`media_task.requested`, migration
@@ -98,6 +99,14 @@ reads is `.plexignore` (`MAX_IGNORE_FILE`).
   waiting.
 - Failures are classified: the media's (recorded on the file), the tools' (queue held), the
   file's absence (library waits for next scan). Cancel drops scan and matching at once.
+- The walk only lists. A walk that ends hands the library to its matching
+  (`scan::matching::BackgroundMatching`): `scanning` is the walk alone, so a library is
+  browsable and rescannable while items wait on a provider. Its plan (films or series without a
+  record) becomes one task per item, as many at once over every library as
+  `matching.concurrency` says (4, 1–16, read before each item; a change wakes it). Nothing is
+  queued in storage: the next walk plans again what was not matched. A new scan, `cancel` and
+  `forget` drop the library's matching and its items' tasks; finished items keep their record.
+  `runMediaTasks` refuses `METADATA_MATCHING` (`NOT_A_FILE_TASK`).
 - `force` analyzes every file again; Plex's `refresh?path=` is `403`.
 
 ## Deliberate rules on stored tracks

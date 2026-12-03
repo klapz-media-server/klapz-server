@@ -9,14 +9,19 @@
 //! file; [`BackgroundAnalysis`] works through them afterwards, task by task ([`MediaTask`]):
 //! every file's headers before anything else, so that a library is browsable as soon as it is
 //! walked and playable soon after, then what reads a whole file — its packets, its subtitle
-//! tracks, its seeking thumbnails — each where its setting is on.
+//! tracks, its seeking thumbnails — each where its setting is on. What a walk leaves without a
+//! record is matched beside it, item by item (`matching`).
 //!
 //! [`LibraryFiles`]: crate::files::LibraryFiles
 
 mod analysis;
 mod control;
 pub mod layout;
+mod matching;
 mod walk;
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use klapz_scanner::report::{Analysis, DeepAnalysis, Fingerprint, FrameSignals};
 
@@ -260,15 +265,90 @@ impl ActivityId {
     }
 }
 
-/// A task being done on a file now, from the queue or because a player waits for it.
+/// Work being done in the background now: a task on a file, from the queue or because a player
+/// waits for it, or the matching of an item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Activity {
     pub id: ActivityId,
-    pub task: MediaTask,
     pub section: SectionId,
-    pub part: PartId,
+    pub work: ActivityWork,
     /// Unix seconds.
     pub started_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivityWork {
+    File {
+        task: MediaTask,
+        part: PartId,
+    },
+    /// A film or a series matched against its library's provider, its seasons and episodes
+    /// with it.
+    Matching {
+        item: RatingKey,
+    },
+}
+
+/// The activities under way, whoever does them, numbered in one sequence: the official API
+/// lists them together, by id. Cheap to clone.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Activities {
+    shared: Arc<Mutex<ActivityLog>>,
+}
+
+#[derive(Debug, Default)]
+struct ActivityLog {
+    under_way: BTreeMap<ActivityId, Activity>,
+    last: i64,
+}
+
+impl Activities {
+    /// Lists the work as under way until the guard is dropped, however it ends.
+    pub(crate) fn begin(&self, section: SectionId, work: ActivityWork, now: i64) -> Running {
+        let mut log = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        log.last += 1;
+        let id = ActivityId::new(log.last);
+        log.under_way.insert(
+            id,
+            Activity {
+                id,
+                section,
+                work,
+                started_at: now,
+            },
+        );
+        Running {
+            activities: self.clone(),
+            id,
+        }
+    }
+
+    /// Oldest first.
+    pub(crate) fn under_way(&self) -> Vec<Activity> {
+        self.shared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .under_way
+            .values()
+            .cloned()
+            .collect()
+    }
+}
+
+pub(crate) struct Running {
+    activities: Activities,
+    id: ActivityId,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.activities
+            .shared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .under_way
+            .remove(&self.id);
+    }
 }
 
 /// The files a request for tasks covers: every file of a library, or of one of its items — a

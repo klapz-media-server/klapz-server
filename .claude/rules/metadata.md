@@ -30,7 +30,12 @@ paths:
 - Images are kept on disk (`KLAPZ_IMAGES_DIR`, `provider/ab/{sha256(url)}.{ext}`) with their
   BlurHash and backdrop colors. Jellyfin's image routes serve without a token only for the right
   `tag`.
-- Matching runs after every scan and through `klapz-server match`.
+- Matching runs in the background after every walk (see the scan rule) and through
+  `klapz-server match`.
+- A series' record is stored whole, every season and episode the provider lists. A season or
+  episode found after its series was matched (`MatchPlan.orphans`) takes its record from
+  storage (`stored_series`), without asking the provider; only one the stored record does not
+  number fetches the series again, at each scan until it is listed. Never searched again.
 - A series' theme music is found at matching, as the reference finds it: a `theme-?[0-9]?` file
   beside its episodes (their directory, its parent and grandparent, never the library's root)
   wins over Plex's service's for its TVDB id (`tvthemes.plexapp.com/{tvdb}.mp3`, the one host

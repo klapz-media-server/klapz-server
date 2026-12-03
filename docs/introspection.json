@@ -259,7 +259,7 @@
             },
             {
               "name": "library",
-              "description": "The library of the file.",
+              "description": "The library of the file or the item.",
               "args": [],
               "type": {
                 "kind": "OBJECT",
@@ -271,7 +271,7 @@
             },
             {
               "name": "file",
-              "description": "The file worked on. Null once it is gone from the library.",
+              "description": "The file worked on. Null once it is gone from the library, and for work on an item,\n`METADATA_MATCHING`.",
               "args": [],
               "type": {
                 "kind": "OBJECT",
@@ -283,7 +283,7 @@
             },
             {
               "name": "item",
-              "description": "The film or episode the file is a version of. Null once it is gone from the library.",
+              "description": "The film or episode the file is a version of, or the film or series being matched.\nNull once it is gone from the library.",
               "args": [],
               "type": {
                 "kind": "INTERFACE",
@@ -442,7 +442,7 @@
         {
           "kind": "ENUM",
           "name": "ActivityKind",
-          "description": "What an activity does to its file.",
+          "description": "What an activity does: to a file, or to a film or a series.",
           "fields": null,
           "inputFields": null,
           "interfaces": null,
@@ -468,6 +468,12 @@
             {
               "name": "PREVIEW_THUMBNAILS",
               "description": "Making the thumbnails a player shows while seeking (a BIF).",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "METADATA_MATCHING",
+              "description": "Matching a film or a series against its library's metadata provider, its seasons and\nepisodes with it: searching it, fetching its record, downloading its images. What a\nscan finds without a record is matched once the scan has listed it, as many at once as\nthe `matching.concurrency` setting says. Not done on files: `runMediaTasks` refuses it.",
               "isDeprecated": false,
               "deprecationReason": null
             }
@@ -14645,7 +14651,7 @@
             },
             {
               "name": "scanning",
-              "description": "Whether a scan of this library is running now (`scanLibrary`): its folders being\nwalked, or what it found being matched. Reading the files it found goes on after it,\nin `analysis`.",
+              "description": "Whether a scan of this library is running now (`scanLibrary`): its folders being\nwalked. Matching what it found and reading its files go on after it, the latter in\n`analysis`.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -28513,6 +28519,12 @@
               "description": "The library is of a kind whose files this server does not read: music, photos.",
               "isDeprecated": false,
               "deprecationReason": null
+            },
+            {
+              "name": "NOT_A_FILE_TASK",
+              "description": "A kind of work that is not done on files was asked for: `METADATA_MATCHING`.",
+              "isDeprecated": false,
+              "deprecationReason": null
             }
           ],
           "possibleTypes": null
@@ -28549,7 +28561,7 @@
             },
             {
               "name": "kinds",
-              "description": "What to do to each file; `MEDIA_ANALYSIS` when absent. Reading a file's headers again\nqueues what they call for, as a scan does: its packets, subtitles and thumbnails, where\nthe library's settings turn them on.",
+              "description": "What to do to each file; `MEDIA_ANALYSIS` when absent. Reading a file's headers again\nqueues what they call for, as a scan does: its packets, subtitles and thumbnails, where\nthe library's settings turn them on. `METADATA_MATCHING` is refused.",
               "type": {
                 "kind": "LIST",
                 "name": null,

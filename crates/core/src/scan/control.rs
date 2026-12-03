@@ -1,6 +1,6 @@
 //! Scans running in the background: at most one per library, each cancellable at once, and the
-//! analysis of what they find and the detection of its intros and credits, which go on after
-//! them.
+//! matching of what they find, the analysis of its files and the detection of its intros and
+//! credits, which go on after them.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,11 +10,12 @@ use tokio::sync::Notify;
 use crate::detection::{BackgroundDetection, DetectionError, DetectionKind};
 use crate::files::LibraryFiles;
 use crate::ids::{PartId, RatingKey, SectionId};
+use crate::scan::matching::BackgroundMatching;
 use crate::scan::{
     scan_section, Activity, AnalysisProgress, BackgroundAnalysis, ContentHash, MediaTask,
     PreviewThumbnails, ScanError, ScanRequest, Scanner, TaskScope,
 };
-use crate::source_metadata::{Matching, SourceMetadataError};
+use crate::source_metadata::Matching;
 
 /// How far a library's files are read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -36,19 +37,20 @@ pub trait ScanControl: Send + Sync + std::fmt::Debug {
     /// [`ScanError::AlreadyRunning`] when the library is being scanned.
     async fn start(&self, request: ScanRequest) -> Result<(), ScanError>;
 
-    /// Asks the library's running scan to stop, and stops reading its files until its next
-    /// scan; whether either was under way.
+    /// Asks the library's running scan to stop, stops matching what it found, and stops reading
+    /// its files until its next scan; whether any was under way.
     fn cancel(&self, section: SectionId) -> bool;
 
-    /// Whether the library is being walked, or what was found in it matched.
+    /// Whether the library is being walked. Matching what the walk found goes on apart, and
+    /// does not count.
     fn is_running(&self, section: SectionId) -> bool;
 
     /// Why the library's last scan stopped before its end, cancelled aside. `None` when it
     /// ended, or when none ran since the server started.
     fn last_failure(&self, section: SectionId) -> Option<String>;
 
-    /// Stops the reads under way in a library being deleted or given other roots: its files
-    /// go with it, or with the scan that follows.
+    /// Stops the reads and the matching under way in a library being deleted or given other
+    /// roots: its files go with it, or with the scan that follows.
     fn forget(&self, section: SectionId);
 
     /// Reads a file's headers at once when they have not been read yet: a player is about to
@@ -80,8 +82,8 @@ pub trait ScanControl: Send + Sync + std::fmt::Debug {
     /// The seeking thumbnails kept for a content, when they were made.
     async fn preview_thumbnails(&self, hash: &ContentHash) -> Option<PreviewThumbnails>;
 
-    /// What is being done to files now — their headers read, their packets measured, their
-    /// subtitles extracted, their thumbnails made — oldest first.
+    /// What is being done now — files' headers read, their packets measured, their subtitles
+    /// extracted, their thumbnails made, films and series matched — oldest first.
     fn activities(&self) -> Vec<Activity>;
 
     /// What the scans read libraries through, and so where a root an owner names is looked
@@ -111,8 +113,9 @@ pub trait ScanControl: Send + Sync + std::fmt::Debug {
 pub struct BackgroundScans {
     scanner: Scanner,
     analysis: BackgroundAnalysis,
-    /// What a finished scan matches its new items with; `None` when no provider is set up.
-    matching: Option<Matching>,
+    /// What matches the items a walk leaves without a record; `None` when no provider is set
+    /// up.
+    matching: Option<BackgroundMatching>,
     /// What finds intros and credits; `None` when nothing does.
     detection: Option<BackgroundDetection>,
     /// Each running scan's cancel. Its one waiter is the scan's task, so a cancel sent before
@@ -133,13 +136,17 @@ impl BackgroundScans {
         }
     }
 
-    /// Matches what each scan finds once it ends, as the reference runs its agent after the
-    /// scanner: in the same task, so that the library counts as being scanned until its new
-    /// items have their metadata, and no second scan starts in between. Matching reads names,
-    /// not files, so it does not wait for the analysis.
+    /// Matches what each walk finds once it ends, as the reference runs its agent after the
+    /// scanner, but in a task of its own: the walk only lists, so a library is browsable and
+    /// can be scanned again while its items wait on a provider. Matching reads names, not
+    /// files, so it does not wait for the analysis either.
     #[must_use]
     pub fn with_matching(mut self, matching: Matching) -> Self {
-        self.matching = Some(matching);
+        self.matching = Some(BackgroundMatching::new(
+            matching,
+            self.analysis.settings(),
+            self.analysis.activity_log(),
+        ));
         self
     }
 
@@ -164,6 +171,11 @@ impl ScanControl for BackgroundScans {
             }
             running.insert(section, Arc::clone(&cancel));
         }
+        // Its plan was taken before this walk, which may remove what it is about to write to;
+        // the walk's end asks for a matching again.
+        if let Some(matching) = &self.matching {
+            matching.stop(section);
+        }
         self.analysis.walking(section);
         if let Some(detection) = &self.detection {
             detection.walking(section);
@@ -186,18 +198,16 @@ impl ScanControl for BackgroundScans {
             tokio::select! {
                 biased;
                 // Whatever the scan waits on goes with it: a write in progress is rolled back,
-                // a share that stopped answering left to answer no one, the matching dropped.
+                // a share that stopped answering left to answer no one.
                 () = cancel.notified() => {
                     failures.lock().unwrap_or_else(PoisonError::into_inner).remove(&section);
                     tracing::info!(section = section.get(), "library scan cancelled");
                 }
-                () = scan_and_match(
-                    &scanner,
-                    matching.as_ref(),
-                    &request,
-                    &failures,
-                    &mut finished,
-                ) => {}
+                walked = walk(&scanner, &request, &failures, &mut finished) => {
+                    if let (true, Some(matching)) = (walked, matching) {
+                        matching.request(section);
+                    }
+                }
             }
         });
         Ok(())
@@ -214,12 +224,16 @@ impl ScanControl for BackgroundScans {
                 None => false,
             }
         };
+        let matching = self
+            .matching
+            .as_ref()
+            .is_some_and(|matching| matching.stop(section));
         let reading = self.analysis.pause(section);
         let detecting = self
             .detection
             .as_ref()
             .is_some_and(|detection| detection.pause(section));
-        scanning || reading || detecting
+        scanning || matching || reading || detecting
     }
 
     fn is_running(&self, section: SectionId) -> bool {
@@ -238,6 +252,9 @@ impl ScanControl for BackgroundScans {
     }
 
     fn forget(&self, section: SectionId) {
+        if let Some(matching) = &self.matching {
+            matching.stop(section);
+        }
         self.analysis.forget(section);
         if let Some(detection) = &self.detection {
             detection.forget(section);
@@ -258,6 +275,9 @@ impl ScanControl for BackgroundScans {
 
     fn settings_changed(&self) {
         self.analysis.settings_changed();
+        if let Some(matching) = &self.matching {
+            matching.settings_changed();
+        }
     }
 
     async fn request_tasks(&self, scope: TaskScope, tasks: &[MediaTask]) -> Result<u64, ScanError> {
@@ -290,14 +310,13 @@ impl ScanControl for BackgroundScans {
     }
 }
 
-/// One scan to its end, then the matching of what it added, its files read meanwhile.
-async fn scan_and_match(
+/// One walk to its end, its files read as soon as it is over; whether it reached its end.
+async fn walk(
     scanner: &Scanner,
-    matching: Option<&Matching>,
     request: &ScanRequest,
     failures: &Mutex<HashMap<SectionId, String>>,
     finished: &mut Finished,
-) {
+) -> bool {
     let section = request.section;
     let result = scan_section(scanner, request).await;
     finished.walked();
@@ -308,43 +327,29 @@ async fn scan_and_match(
             Err(error) => failures.insert(section, error.to_string()),
         };
     }
-    let outcome = match result {
-        Ok(outcome) => outcome,
+    match result {
+        Ok(outcome) => {
+            tracing::info!(
+                section = section.get(),
+                added = outcome.added,
+                updated = outcome.updated,
+                removed = outcome.removed,
+                unavailable_roots = outcome.unavailable_roots,
+                queued = outcome.queued,
+                "library scanned"
+            );
+            true
+        }
         Err(error) => {
             tracing::error!(section = section.get(), %error, "library scan failed");
-            return;
-        }
-    };
-    tracing::info!(
-        section = section.get(),
-        added = outcome.added,
-        updated = outcome.updated,
-        removed = outcome.removed,
-        unavailable_roots = outcome.unavailable_roots,
-        queued = outcome.queued,
-        "library scanned"
-    );
-    let Some(matching) = matching else {
-        return;
-    };
-    match matching.library(section, false, crate::now_epoch()).await {
-        Ok(report) => tracing::info!(
-            section = section.get(),
-            matched = report.matched.len(),
-            unmatched = report.unmatched.len(),
-            failed = report.failed.len(),
-            "library matched"
-        ),
-        Err(SourceMetadataError::UnsupportedKind | SourceMetadataError::NoSource) => {}
-        Err(error) => {
-            tracing::warn!(section = section.get(), %error, "matching failed");
+            false
         }
     }
 }
 
 struct Finished {
     running: Arc<Mutex<HashMap<SectionId, Arc<Notify>>>>,
-    /// Until the walk is over: what it found may then be read, while matching goes on.
+    /// Until the walk is over: what it found may then be read.
     analysis: Option<BackgroundAnalysis>,
     detection: Option<BackgroundDetection>,
     section: SectionId,
@@ -383,6 +388,7 @@ mod tests {
     use super::*;
     use crate::files::FileLocation;
     use crate::library::SectionKind;
+    use crate::scan::matching::tests::{dropped, matching, Unanswered};
     use crate::scan::walk::tests::{scanner, whole_library, Store, Tree};
     use crate::scan::{
         AnalysisTools, AnalyzeError, ContentHash, Extraction, MediaAnalyzer, MediaExtractor,
@@ -534,6 +540,42 @@ mod tests {
         );
         assert_eq!(scans.last_failure(FILMS), None, "a cancel is no failure");
         scans.start(whole_library()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_library_is_released_once_walked_while_its_matching_waits() {
+        let provider = Arc::new(Unanswered::held());
+        let scans = films(Arc::new(Tree::with(&[(
+            "Soul (2020)/Soul (2020).mkv",
+            100,
+            10,
+        )])))
+        .with_matching(matching(Arc::clone(&provider)));
+        scans.start(whole_library()).await.unwrap();
+        provider.asked.notified().await;
+        ended(&scans).await;
+
+        assert!(scans.cancel(FILMS), "the matching was under way");
+        dropped(&provider).await;
+        assert!(!scans.cancel(FILMS), "nothing is left to cancel");
+    }
+
+    #[tokio::test]
+    async fn a_new_scan_drops_the_matching_planned_before_it() {
+        let provider = Arc::new(Unanswered::held());
+        let scans = films(Arc::new(Tree::with(&[(
+            "Soul (2020)/Soul (2020).mkv",
+            100,
+            10,
+        )])))
+        .with_matching(matching(Arc::clone(&provider)));
+        scans.start(whole_library()).await.unwrap();
+        provider.asked.notified().await;
+        ended(&scans).await;
+
+        scans.start(whole_library()).await.unwrap();
+        dropped(&provider).await;
+        provider.asked.notified().await;
     }
 
     #[tokio::test]

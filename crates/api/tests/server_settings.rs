@@ -258,6 +258,7 @@ async fn an_owner_reads_every_setting_with_its_default_in_force() {
             "markers.credits.enabled",
             "markers.detection.concurrency",
             "markers.intros.enabled",
+            "matching.concurrency",
             "subtitles.translation.api_key",
             "subtitles.translation.enabled",
             "subtitles.translation.endpoint",

@@ -354,6 +354,22 @@ pub const DETECTION_CONCURRENCY: SettingDefinition = SettingDefinition {
     advanced: false,
 };
 
+pub const MATCHING_CONCURRENCY: SettingDefinition = SettingDefinition {
+    key: "matching.concurrency",
+    kind: SettingKind::Integer {
+        minimum: 1,
+        maximum: 16,
+        optional: false,
+    },
+    default: "4",
+    description: "How many films or series are matched against their provider at once, over every \
+                  library, once a scan has listed them: each searches the provider, fetches its \
+                  record and downloads its images. More finishes a new library sooner, and runs \
+                  into the provider's rate limits sooner. Applies from the next one started.",
+    per_library: false,
+    advanced: false,
+};
+
 pub const TONE_MAPPING_ENABLED: SettingDefinition = SettingDefinition {
     key: "transcoder.tone_mapping.enabled",
     kind: SettingKind::Boolean,
@@ -457,6 +473,7 @@ pub const DEFINITIONS: &[SettingDefinition] = &[
     DETECT_CREDITS,
     DETECTION_CONCURRENCY,
     DETECT_INTROS,
+    MATCHING_CONCURRENCY,
     TRANSLATION_API_KEY,
     TRANSLATION_ENABLED,
     TRANSLATION_ENDPOINT,

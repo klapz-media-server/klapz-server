@@ -4,7 +4,7 @@
 //! Plex Web fetches `/activities` once its notification socket is open, then follows the
 //! socket's `activity` notifications to draw its activity menu. Both come from the official
 //! API's `activities`: a file's headers read, its packets measured, its subtitles extracted,
-//! its seeking thumbnails made.
+//! its seeking thumbnails made, a film or a series matched.
 //!
 //! Plex Web shows an activity only when it knows its `type`, from a fixed list. Each kind is
 //! published under the type the reference gives the same work, with the title its binary
@@ -195,6 +195,7 @@ impl PlexActivity {
             "MEDIA_ANALYSIS" => ("library.update.item.metadata", "Analyzing Media"),
             "DEEP_ANALYSIS" => ("library.update.item.metadata", "Deep Analysis"),
             "SUBTITLE_EXTRACTION" => ("subtitle.download", "Extracting Subtitles"),
+            "METADATA_MATCHING" => ("library.update.item.metadata", "Updating Metadata"),
             _ => ("media.generate.bif", "Generating video preview thumbnails"),
         };
         Ok(Self {
