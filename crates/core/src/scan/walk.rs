@@ -779,6 +779,14 @@ pub(super) mod tests {
             Ok(Stored::Stale)
         }
 
+        async fn store_content_hash(
+            &self,
+            _file: &QueuedFile,
+            _hash: &crate::scan::ContentHash,
+        ) -> Result<Stored, ScanError> {
+            Ok(Stored::Stale)
+        }
+
         async fn finish_task(&self, _file: &QueuedFile) -> Result<Stored, ScanError> {
             Ok(Stored::Stale)
         }

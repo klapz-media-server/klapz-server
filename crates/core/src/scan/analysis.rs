@@ -425,7 +425,7 @@ impl Shared {
                     .await?
             }
             MediaTask::Subtitles | MediaTask::PreviewThumbnails => {
-                if let Outcome::Left = self.extract(file, &location).await {
+                if let Outcome::Left = self.extract(file, &location).await? {
                     return Ok(Outcome::Left);
                 }
                 self.store.finish_task(file).await?
@@ -469,32 +469,34 @@ impl Shared {
 
     /// Makes the task's files, unless they are kept already. A failure that is the file's
     /// alone ends the task, as a measurement that cannot finish does.
-    async fn extract(&self, file: &QueuedFile, location: &FileLocation) -> Outcome {
-        let Some(hash) = &file.content_hash else {
-            // An ffmpeg-plex too old to state it: a forced scan with a newer one reads it.
-            tracing::warn!(
-                path = %file.path,
-                task = ?file.task,
-                "no content hash to keep the extracted files by"
-            );
-            return Outcome::Done;
+    async fn extract(
+        &self,
+        file: &QueuedFile,
+        location: &FileLocation,
+    ) -> Result<Outcome, ScanError> {
+        let hash = match &file.content_hash {
+            Some(hash) => hash.clone(),
+            None => match self.read_content_hash(file, location).await? {
+                Ok(hash) => hash,
+                Err(outcome) => return Ok(outcome),
+            },
         };
         let extractor = &self.tools.extractor;
         let extracted = if file.task == MediaTask::Subtitles {
-            extractor.extract_subtitles(location, hash).await
+            extractor.extract_subtitles(location, &hash).await
         } else {
             let frames = match self.preview_frames(file.section).await {
                 Ok(frames) => frames,
                 Err(error) => {
                     tracing::error!(%error, "cannot read the thumbnail settings");
-                    return Outcome::Left;
+                    return Ok(Outcome::Left);
                 }
             };
             extractor
-                .generate_preview_thumbnails(location, hash, frames)
+                .generate_preview_thumbnails(location, &hash, frames)
                 .await
         };
-        match extracted {
+        Ok(match extracted {
             Ok(extraction) => {
                 tracing::debug!(
                     path = %file.path,
@@ -506,7 +508,43 @@ impl Shared {
             }
             Err(error) if self.leaves_queued(file, &error) => Outcome::Left,
             Err(_) => Outcome::Done,
-        }
+        })
+    }
+
+    /// The content hash the file's headers did not give when they were read — an ffmpeg-plex
+    /// too old to state it, a read that failed to, a library imported without it — read again
+    /// and stored, or what the task comes to without it.
+    async fn read_content_hash(
+        &self,
+        file: &QueuedFile,
+        location: &FileLocation,
+    ) -> Result<Result<ContentHash, Outcome>, ScanError> {
+        let analysis = match self.tools.analyzer.read_headers(location).await {
+            Ok(analysis) => analysis,
+            Err(error) if self.leaves_queued(file, &error) => return Ok(Err(Outcome::Left)),
+            Err(_) => return Ok(Err(Outcome::Done)),
+        };
+        let Some(hash) = analysis
+            .file
+            .content_hash
+            .as_deref()
+            .and_then(ContentHash::parse)
+        else {
+            tracing::warn!(
+                path = %file.path,
+                task = ?file.task,
+                "no content hash to keep the extracted files by, even read again"
+            );
+            return Ok(Err(Outcome::Done));
+        };
+        Ok(match self.store.store_content_hash(file, &hash).await? {
+            Stored::Written => {
+                tracing::info!(path = %file.path, task = ?file.task, "content hash read again");
+                Ok(hash)
+            }
+            // Changed since: the scan queued it again.
+            Stored::Stale => Err(Outcome::Done),
+        })
     }
 
     /// Whether a failure leaves the task queued — for its library's next scan, or for tools
@@ -647,6 +685,8 @@ mod tests {
         headers: Mutex<Vec<(PartId, bool)>>,
         measured: Mutex<Vec<(PartId, bool)>>,
         finished: Mutex<Vec<(PartId, MediaTask)>>,
+        /// Content hashes read again.
+        hashes: Mutex<Vec<(PartId, ContentHash)>>,
         changes: Mutex<Vec<SectionId>>,
         /// The tasks someone asked for.
         requested: Mutex<HashSet<(PartId, MediaTask)>>,
@@ -893,6 +933,27 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((file.part, measured.is_some()));
+            Ok(Stored::Written)
+        }
+
+        /// The other tasks of the file are handed the hash, as storage's join gives it them;
+        /// the one under way keeps what it was handed, to be found again as it ends.
+        async fn store_content_hash(
+            &self,
+            file: &QueuedFile,
+            hash: &ContentHash,
+        ) -> Result<Stored, ScanError> {
+            let mut tasks = self.tasks.lock().unwrap();
+            if !tasks.contains(file) {
+                return Ok(Stored::Stale);
+            }
+            for queued in tasks
+                .iter_mut()
+                .filter(|queued| queued.part == file.part && *queued != file)
+            {
+                queued.content_hash = Some(hash.clone());
+            }
+            self.hashes.lock().unwrap().push((file.part, hash.clone()));
             Ok(Stored::Written)
         }
 
@@ -1428,7 +1489,12 @@ mod tests {
             .analyze_library(FILMS)
             .await
             .unwrap();
-        assert_eq!(reader.steps(), ["headers", "packets"]);
+        assert_eq!(
+            reader.steps(),
+            ["headers", "packets", "headers", "headers"],
+            "each extraction reads the headers again for the hash"
+        );
+        assert!(queue.hashes.lock().unwrap().is_empty());
         assert_eq!(
             *queue.finished.lock().unwrap(),
             [
@@ -1437,6 +1503,41 @@ mod tests {
             ],
             "nothing to keep them by: the tasks end"
         );
+    }
+
+    #[tokio::test]
+    async fn a_content_hash_missing_at_extraction_is_read_again_and_kept() {
+        let queue = Arc::new(Queue::with(&[]));
+        for task in [MediaTask::Subtitles, MediaTask::PreviewThumbnails] {
+            queue.tasks.lock().unwrap().push(QueuedFile {
+                part: PartId::new(1),
+                section: FILMS,
+                path: "/media/1.mkv".to_owned(),
+                size: 100,
+                modified_at: 10,
+                task,
+                duration_ms: Some(1000),
+                content_hash: None,
+            });
+        }
+        let reader = Arc::new(Reader {
+            hash: Some(HASH),
+            ..Reader::default()
+        });
+        analysis(&queue, &reader)
+            .analyze_library(FILMS)
+            .await
+            .unwrap();
+        assert_eq!(
+            reader.steps(),
+            ["headers", "subtitles", "thumbnails"],
+            "read once, then found stored by the next task"
+        );
+        assert_eq!(
+            *queue.hashes.lock().unwrap(),
+            [(PartId::new(1), ContentHash::parse(HASH).unwrap())]
+        );
+        assert!(queue.left(1).is_empty());
     }
 
     #[tokio::test]
