@@ -12,6 +12,7 @@ use klapz_core::library::{checked_roots, normalized_title, RootError, SectionKin
 use klapz_core::scan::{
     scan_section, AnalysisTools, BackgroundAnalysis, ScanRepository, ScanRequest, Scanner,
 };
+use klapz_core::settings::{Configured, ConfiguredSettings, InvalidConfigured, SettingsRepository};
 use klapz_core::source_metadata::{match_library, MetadataSources, SourceMetadataError};
 use klapz_core::{LibraryRepository, SectionId};
 use klapz_db::repository::{create_library, NewLibrary};
@@ -100,6 +101,7 @@ pub async fn scanning(
     connection: &DatabaseConnection,
     library: Arc<dyn LibraryRepository>,
     extracts: &Path,
+    settings: Arc<dyn SettingsRepository>,
 ) -> (Scanner, BackgroundAnalysis) {
     let store: Arc<dyn ScanRepository> = Arc::new(SqlScanRepository::new(connection.clone()));
     let files: Arc<dyn LibraryFiles> = Arc::new(LocalFiles);
@@ -117,10 +119,24 @@ pub async fn scanning(
         AnalysisTools {
             analyzer: Arc::new(MediaReader::from_env()),
             extractor: Arc::new(extractor),
-            settings: Arc::new(SqlSettingsRepository::new(connection.clone())),
+            settings,
         },
     );
     (scanner, analysis)
+}
+
+/// The settings storage keeps, under the values the environment sets, read once: what every
+/// part of the server reads its settings from.
+pub fn settings(
+    connection: &DatabaseConnection,
+) -> Result<Arc<dyn SettingsRepository>, InvalidConfigured> {
+    let configured = Configured::from_environment(|variable| {
+        std::env::var_os(variable).map(|value| value.to_string_lossy().into_owned())
+    })?;
+    Ok(Arc::new(ConfiguredSettings::new(
+        Arc::new(SqlSettingsRepository::new(connection.clone())),
+        configured,
+    )))
 }
 
 /// `library add`: a library over directories of this machine, without serving.
@@ -215,7 +231,7 @@ pub async fn scan(
     };
     let library: Arc<dyn LibraryRepository> =
         Arc::new(SqlLibraryRepository::new(connection.clone()));
-    let (scanner, analysis) = scanning(connection, library, extracts).await;
+    let (scanner, analysis) = scanning(connection, library, extracts, settings(connection)?).await;
     let request = ScanRequest {
         section,
         below,
@@ -283,7 +299,7 @@ async fn detect_library(
         library,
         Arc::new(LocalFiles),
         Arc::new(MediaReader::from_env()),
-        Arc::new(SqlSettingsRepository::new(connection.clone())),
+        settings(connection)?,
     );
     detection.detect_library(section).await?;
     println!("intros and credits detected");

@@ -230,12 +230,22 @@ async fn start() -> Result<(), Box<dyn std::error::Error>> {
     let library: Arc<dyn LibraryRepository> =
         Arc::new(SqlLibraryRepository::new(connection.clone()));
     let (artwork_store, matching) = source_metadata(&connection, &images)?;
-    let (scanner, analysis) =
-        commands::scanning(&connection, Arc::clone(&library), &extracts).await;
+    let settings = commands::settings(&connection)?;
+    for key in settings.configured().keys() {
+        tracing::info!(
+            variable = klapz_core::settings::environment_variable(key),
+            "a setting is set by the environment, and read-only"
+        );
+    }
+    let (scanner, analysis) = commands::scanning(
+        &connection,
+        Arc::clone(&library),
+        &extracts,
+        Arc::clone(&settings),
+    )
+    .await;
     // What a stopped server left queued is read from the start.
     analysis.spawn();
-    let settings: Arc<dyn klapz_core::settings::SettingsRepository> =
-        Arc::new(klapz_db::SqlSettingsRepository::new(connection.clone()));
     let detection = BackgroundDetection::new(
         Arc::new(klapz_db::SqlDetectionRepository::new(connection.clone())),
         Arc::clone(&library),
@@ -896,6 +906,59 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{data_directory, database_shown};
+
+    /// What lets a player cancel a segment: a request whose connection closes is dropped while
+    /// it waits, so the transcoder forgets it and restarts nothing for it. Served as
+    /// [`super::serve_until_signal`] serves.
+    #[tokio::test]
+    async fn a_request_is_dropped_when_its_player_hangs_up() {
+        use std::sync::Arc;
+        use tokio::io::AsyncWriteExt;
+        use tokio::sync::Notify;
+
+        /// Stands for a segment request's hold on the transcoder.
+        struct Waiting(Arc<Notify>);
+        impl Drop for Waiting {
+            fn drop(&mut self) {
+                self.0.notify_one();
+            }
+        }
+
+        let (arrived, dropped) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let segment = {
+            let (arrived, dropped) = (Arc::clone(&arrived), Arc::clone(&dropped));
+            move || async move {
+                let _waiting = Waiting(dropped);
+                arrived.notify_one();
+                std::future::pending::<()>().await;
+            }
+        };
+        let app = axum::Router::new().route("/segment", axum::routing::get(segment));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+        });
+
+        let mut player = tokio::net::TcpStream::connect(address).await.unwrap();
+        player
+            .write_all(
+                b"GET /segment HTTP/1.1
+Host: klapz
+
+",
+            )
+            .await
+            .unwrap();
+        arrived.notified().await;
+        drop(player);
+        let gone = tokio::time::timeout(std::time::Duration::from_secs(5), dropped.notified());
+        assert!(gone.await.is_ok(), "the request outlived its connection");
+    }
 
     #[test]
     fn files_are_kept_beside_an_sqlite_database() {

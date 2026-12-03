@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use klapz_api::{build_schema, ApiContext, ApiSchema};
 use klapz_core::access::LibraryAccess;
+use klapz_core::settings::{Configured, ConfiguredSettings};
 use klapz_core::testing::{
     InMemoryAccess, InMemoryLibrary, InMemoryMetadata, InMemorySettings, RecordedScans,
 };
@@ -23,11 +24,35 @@ fn schema_with(
     libraries: Vec<LibrarySection>,
     scans: Arc<RecordedScans>,
 ) -> ApiSchema {
-    schema_built(access, libraries, scans, Some(&"k".repeat(32)))
+    schema_built(
+        access,
+        libraries,
+        scans,
+        Some(&"k".repeat(32)),
+        Configured::default(),
+    )
 }
 
 fn schema_with_key(access: InMemoryAccess, settings_key: Option<&str>) -> ApiSchema {
-    schema_built(access, Vec::new(), Arc::default(), settings_key)
+    schema_built(
+        access,
+        Vec::new(),
+        Arc::default(),
+        settings_key,
+        Configured::default(),
+    )
+}
+
+/// A server started with these environment variables.
+fn schema_configured(access: InMemoryAccess, variables: &[(&str, &str)]) -> ApiSchema {
+    let configured = Configured::from_environment(|name| {
+        variables
+            .iter()
+            .find(|(variable, _)| *variable == name)
+            .map(|(_, value)| (*value).to_owned())
+    })
+    .unwrap();
+    schema_built(access, vec![films()], Arc::default(), None, configured)
 }
 
 fn schema_built(
@@ -35,6 +60,7 @@ fn schema_built(
     libraries: Vec<LibrarySection>,
     scans: Arc<RecordedScans>,
     settings_key: Option<&str>,
+    configured: Configured,
 ) -> ApiSchema {
     build_schema(ApiContext {
         capabilities: klapz_core::ServerCapabilities::new(
@@ -53,7 +79,10 @@ fn schema_built(
         streams: Arc::new(klapz_core::testing::StubStreams::default()),
         session_locks: Arc::default(),
         scans,
-        settings: Arc::new(InMemorySettings::default()),
+        settings: Arc::new(ConfiguredSettings::new(
+            Arc::new(InMemorySettings::default()),
+            configured,
+        )),
         settings_cipher: settings_key
             .map(|key| Arc::new(klapz_core::settings::SettingsCipher::from_secret(key).unwrap())),
         translator: None,
@@ -717,5 +746,114 @@ async fn a_library_takes_no_value_of_the_servers_own_settings() {
             "settings": [],
             "userErrors": [{ "field": ["libraryId"], "code": "LIBRARY_NOT_FOUND" }],
         })
+    );
+}
+
+#[tokio::test]
+async fn the_environment_sets_the_servers_values_alone_and_read_only() {
+    let access = InMemoryAccess::default();
+    let owner = access.add_user("owner", ServerRole::Owner).unwrap();
+    let schema = schema_configured(
+        access,
+        &[
+            ("TRANSCODER_H264_PRESET", "slow"),
+            ("ANALYSIS_DEEP", "false"),
+            ("SUBTITLES_TRANSLATION_API_KEY", "sk-env"),
+        ],
+    );
+
+    let listed = run(
+        &schema,
+        caller(&owner),
+        r#"{ server { settings(namespace: "transcoder.h264") { nodes {
+            key value isDefault readOnly environmentVariable updatedAt
+        } } } }"#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        listed["server"]["settings"]["nodes"],
+        json!([
+            { "key": "transcoder.h264.crf", "value": "", "isDefault": true, "readOnly": false,
+              "environmentVariable": "TRANSCODER_H264_CRF", "updatedAt": null },
+            { "key": "transcoder.h264.preset", "value": "slow", "isDefault": false,
+              "readOnly": true, "environmentVariable": "TRANSCODER_H264_PRESET",
+              "updatedAt": null },
+        ])
+    );
+
+    let secret = run(
+        &schema,
+        caller(&owner),
+        r#"{ server { settings(namespace: "subtitles.translation.api_key") { nodes {
+            value isDefault readOnly
+        } } } }"#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        secret["server"]["settings"]["nodes"],
+        json!([{ "value": "", "isDefault": false, "readOnly": true }]),
+        "a secret from the environment is never shown either"
+    );
+
+    let refused = run(
+        &schema,
+        caller(&owner),
+        UPDATE,
+        json!({ "input": { "settings": [crf(Some("20")), preset(None)] } }),
+    )
+    .await;
+    assert_eq!(
+        refused["updateServerSettings"]["userErrors"],
+        json!([{ "field": ["settings", "1", "key"], "code": "READ_ONLY" }])
+    );
+
+    let deep = |listed: &Value| {
+        listed["node"]["settings"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|setting| setting["key"] == "analysis.deep")
+            .unwrap()
+            .clone()
+    };
+    let listed = run(
+        &schema,
+        caller(&owner),
+        LIBRARY_SETTINGS,
+        json!({ "id": library_id() }),
+    )
+    .await;
+    assert_eq!(
+        deep(&listed)["value"],
+        "false",
+        "it follows the server's, the environment's"
+    );
+
+    let own = run(
+        &schema,
+        caller(&owner),
+        UPDATE_LIBRARY,
+        json!({ "input": { "libraryId": library_id(),
+                           "settings": [{ "key": "analysis.deep", "value": "true" }] } }),
+    )
+    .await;
+    assert_eq!(own["updateLibrarySettings"]["userErrors"], json!([]));
+    let listed = run(
+        &schema,
+        caller(&owner),
+        LIBRARY_SETTINGS,
+        json!({ "id": library_id() }),
+    )
+    .await;
+    assert_eq!(
+        (
+            deep(&listed)["value"].clone(),
+            deep(&listed)["isInherited"].clone(),
+            deep(&listed)["serverValue"].clone()
+        ),
+        (json!("true"), json!(false), json!("false")),
+        "a library's own value is not the environment's"
     );
 }

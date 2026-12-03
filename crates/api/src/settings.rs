@@ -13,7 +13,7 @@ use async_graphql::{Context, Enum, InputObject, Object, OutputType, Result, Simp
 use klapz_core::page::{Cursor, MAX_ITEMS};
 use klapz_core::settings::{
     self, LibrarySetting, Rejected, Setting, SettingError, SettingKind, SettingUpdate,
-    SettingsCipher, MAX_UPDATES,
+    SettingsCipher, StoredSetting, MAX_UPDATES,
 };
 use klapz_core::{now_epoch, SectionId};
 
@@ -78,9 +78,23 @@ impl ServerSettingObject {
 
     /// The value in force, in its canonical form: a choice as listed, a number in decimal,
     /// `true` or `false`, languages each once in the order of `choices`; empty for none where
-    /// the kind allows it. Always empty for a `SECRET`.
+    /// the kind allows it. The one the server was started with when `readOnly`. Always empty
+    /// for a `SECRET`.
     async fn value(&self) -> String {
         self.0.value()
+    }
+
+    /// Whether the server was started with its value, from `environmentVariable`: that value
+    /// is in force over any stored, and `updateServerSettings` refuses to change it
+    /// (`READ_ONLY`). A library's own value, in `Library.settings`, is not concerned.
+    async fn read_only(&self) -> bool {
+        self.0.is_read_only()
+    }
+
+    /// The environment variable that sets it when the server starts, over any value chosen:
+    /// the key in upper case, its dots as `_`, such as `TRANSCODER_H264_PRESET`.
+    async fn environment_variable(&self) -> String {
+        settings::environment_variable(self.0.definition.key)
     }
 
     /// The value in force while no owner chose one.
@@ -90,7 +104,7 @@ impl ServerSettingObject {
 
     /// Whether no owner chose a value, the default being in force. A value an owner chose is
     /// kept even when it equals the default. A `SECRET` the server can no longer decrypt, its
-    /// `KLAPZ_SETTINGS_KEY` changed since, counts as none.
+    /// `KLAPZ_SETTINGS_KEY` changed since, counts as none. False when `readOnly`.
     async fn is_default(&self, context: &Context<'_>) -> Result<bool> {
         Ok(self.0.is_default(cipher(context)?))
     }
@@ -163,22 +177,25 @@ impl ServerSettingObject {
         self.0.definition.advanced
     }
 
-    /// When an owner last chose its value. Null while the default is in force.
+    /// When an owner last chose its value. Null while the default is in force, and when
+    /// `readOnly`.
     async fn updated_at(&self) -> Option<DateTime> {
-        self.0
-            .stored
-            .as_ref()
-            .map(|stored| stored.updated_at.into())
+        chosen(&self.0).map(|stored| stored.updated_at.into())
     }
 
-    /// The owner who last chose its value. Null while the default is in force, and when that
-    /// account is gone.
+    /// The owner who last chose its value. Null while the default is in force, when
+    /// `readOnly`, and when that account is gone.
     async fn updated_by(&self, context: &Context<'_>) -> Result<Option<UserObject>> {
-        let Some(user) = self.0.stored.as_ref().and_then(|stored| stored.updated_by) else {
+        let Some(user) = chosen(&self.0).and_then(|stored| stored.updated_by) else {
             return Ok(None);
         };
         crate::access::user_node(context, user.get()).await
     }
+}
+
+/// The value an owner chose, when it is the one in force.
+fn chosen(setting: &Setting) -> Option<&StoredSetting> {
+    setting.stored.as_ref().filter(|_| !setting.is_read_only())
 }
 
 fn kind(kind: SettingKind) -> ServerSettingKind {
@@ -227,7 +244,8 @@ impl LibrarySettingObject {
         self.0.stored.is_none()
     }
 
-    /// The server's value, the one in force while the library holds none of its own.
+    /// The server's value, the one in force while the library holds none of its own: the
+    /// one the server was started with when `ServerSetting.readOnly`.
     async fn server_value(&self) -> String {
         self.0.server.value()
     }
@@ -373,6 +391,9 @@ pub enum ServerSettingErrorCode {
     LibraryNotFound,
     /// A `SECRET` was given, and the server has no `KLAPZ_SETTINGS_KEY` to encrypt it with.
     NoSettingsKey,
+    /// The server was started with its value, from the environment, which no owner changes:
+    /// `ServerSetting.readOnly` is true. Only the server's value: a library's own is taken.
+    ReadOnly,
 }
 
 /// A problem with what was asked, as opposed to a failure of the server.
@@ -414,6 +435,14 @@ impl ServerSettingUserError {
                 "value",
                 ServerSettingErrorCode::NoSettingsKey,
                 format!("`{key}` is a secret, and the server has no KLAPZ_SETTINGS_KEY to encrypt it with"),
+            ),
+            SettingError::ReadOnly => (
+                "key",
+                ServerSettingErrorCode::ReadOnly,
+                format!(
+                    "`{key}` is set by the server's environment, in {}",
+                    settings::environment_variable(key)
+                ),
             ),
         };
         Self {

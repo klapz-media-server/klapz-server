@@ -16237,7 +16237,7 @@
             },
             {
               "name": "serverValue",
-              "description": "The server's value, the one in force while the library holds none of its own.",
+              "description": "The server's value, the one in force while the library holds none of its own: the\none the server was started with when `ServerSetting.readOnly`.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -30210,7 +30210,39 @@
             },
             {
               "name": "value",
-              "description": "The value in force, in its canonical form: a choice as listed, a number in decimal,\n`true` or `false`, languages each once in the order of `choices`; empty for none where\nthe kind allows it. Always empty for a `SECRET`.",
+              "description": "The value in force, in its canonical form: a choice as listed, a number in decimal,\n`true` or `false`, languages each once in the order of `choices`; empty for none where\nthe kind allows it. The one the server was started with when `readOnly`. Always empty\nfor a `SECRET`.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "readOnly",
+              "description": "Whether the server was started with its value, from `environmentVariable`: that value\nis in force over any stored, and `updateServerSettings` refuses to change it\n(`READ_ONLY`). A library's own value, in `Library.settings`, is not concerned.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "environmentVariable",
+              "description": "The environment variable that sets it when the server starts, over any value chosen:\nthe key in upper case, its dots as `_`, such as `TRANSCODER_H264_PRESET`.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -30242,7 +30274,7 @@
             },
             {
               "name": "isDefault",
-              "description": "Whether no owner chose a value, the default being in force. A value an owner chose is\nkept even when it equals the default. A `SECRET` the server can no longer decrypt, its\n`KLAPZ_SETTINGS_KEY` changed since, counts as none.",
+              "description": "Whether no owner chose a value, the default being in force. A value an owner chose is\nkept even when it equals the default. A `SECRET` the server can no longer decrypt, its\n`KLAPZ_SETTINGS_KEY` changed since, counts as none. False when `readOnly`.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -30370,7 +30402,7 @@
             },
             {
               "name": "updatedAt",
-              "description": "When an owner last chose its value. Null while the default is in force.",
+              "description": "When an owner last chose its value. Null while the default is in force, and when\n`readOnly`.",
               "args": [],
               "type": {
                 "kind": "SCALAR",
@@ -30382,7 +30414,7 @@
             },
             {
               "name": "updatedBy",
-              "description": "The owner who last chose its value. Null while the default is in force, and when that\naccount is gone.",
+              "description": "The owner who last chose its value. Null while the default is in force, when\n`readOnly`, and when that account is gone.",
               "args": [],
               "type": {
                 "kind": "OBJECT",
@@ -30563,6 +30595,12 @@
             {
               "name": "NO_SETTINGS_KEY",
               "description": "A `SECRET` was given, and the server has no `KLAPZ_SETTINGS_KEY` to encrypt it with.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "READ_ONLY",
+              "description": "The server was started with its value, from the environment, which no owner changes:\n`ServerSetting.readOnly` is true. Only the server's value: a library's own is taken.",
               "isDeprecated": false,
               "deprecationReason": null
             }

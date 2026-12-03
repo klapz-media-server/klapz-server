@@ -37,5 +37,13 @@ paths:
   opens reads as unset with a warning. No secret is per library.
 - Read at every use, so a change applies without restart. A child process gets the engine's own
   type, never the stored text.
+- A setting's server value may come from the environment: `settings::environment_variable` (key
+  upper-cased, dots as `_`, no prefix; a test holds them distinct), read once at start by
+  `Configured::from_environment` and laid over storage by `ConfiguredSettings` (the server's one
+  `commands::settings`). Server value: env > stored > default; the stored one is left untouched.
+  `readOnly` and `environmentVariable` on `ServerSetting`; `updateServerSettings` refuses it
+  (`READ_ONLY`). Libraries are not concerned: a library's own value still wins and is still
+  changed; one with none follows the server's, the env's. A value its setting does not take
+  stops the server; a secret from it is in clear and needs no settings key.
 - What is needed before the database is readable (bind address, database URL, secrets,
   directories, binaries) stays in `KLAPZ_*` environment variables (`docs/configuration.md`).

@@ -25,6 +25,12 @@ stays here. Built to run on its own one day.
   test keeps setting choices and engine names in step.
 - **Tone mapping** uses only ffmpeg-plex's patched `tonemap` (told apart by its `bt2390` curve),
   on P010 PQ input. HLG is brought to PQ with `zscale` first. `bt2390` is given no peak.
+- **Seeks** (`session.rs`): a segment the running process will not reach within
+  `SEEK_MARGIN_SECONDS` restarts it, a fresh run counting as being at its start. The restart begins
+  at the earliest segment still waited for within the margin before, and never for a request older
+  than the running run's (no ping-pong). A request the player drops (its connection closes, the
+  handler future is dropped) stops counting, and a restart whose request is gone before it stops
+  the old process does nothing; once it has, the new one starts regardless.
 - Client-adaptive segments rely on ffmpeg-plex's `absolute_segments` (grid on the media's
   timeline, so every rung and restart agree). Picture subtitles as TTML need its `imsc_image`;
   burned subtitles use the reference's `inlineass` filter and `KLAPZ_TRANSCODER_FONTS`

@@ -6878,7 +6878,8 @@ type LibrarySetting {
 	"""
 	isInherited: Boolean!
 	"""
-	The server's value, the one in force while the library holds none of its own.
+	The server's value, the one in force while the library holds none of its own: the
+	one the server was started with when `ServerSetting.readOnly`.
 	"""
 	serverValue: String!
 	"""
@@ -11622,9 +11623,21 @@ type ServerSetting {
 	"""
 	The value in force, in its canonical form: a choice as listed, a number in decimal,
 	`true` or `false`, languages each once in the order of `choices`; empty for none where
-	the kind allows it. Always empty for a `SECRET`.
+	the kind allows it. The one the server was started with when `readOnly`. Always empty
+	for a `SECRET`.
 	"""
 	value: String!
+	"""
+	Whether the server was started with its value, from `environmentVariable`: that value
+	is in force over any stored, and `updateServerSettings` refuses to change it
+	(`READ_ONLY`). A library's own value, in `Library.settings`, is not concerned.
+	"""
+	readOnly: Boolean!
+	"""
+	The environment variable that sets it when the server starts, over any value chosen:
+	the key in upper case, its dots as `_`, such as `TRANSCODER_H264_PRESET`.
+	"""
+	environmentVariable: String!
 	"""
 	The value in force while no owner chose one.
 	"""
@@ -11632,7 +11645,7 @@ type ServerSetting {
 	"""
 	Whether no owner chose a value, the default being in force. A value an owner chose is
 	kept even when it equals the default. A `SECRET` the server can no longer decrypt, its
-	`KLAPZ_SETTINGS_KEY` changed since, counts as none.
+	`KLAPZ_SETTINGS_KEY` changed since, counts as none. False when `readOnly`.
 	"""
 	isDefault: Boolean!
 	"""
@@ -11672,12 +11685,13 @@ type ServerSetting {
 	"""
 	advanced: Boolean!
 	"""
-	When an owner last chose its value. Null while the default is in force.
+	When an owner last chose its value. Null while the default is in force, and when
+	`readOnly`.
 	"""
 	updatedAt: DateTime
 	"""
-	The owner who last chose its value. Null while the default is in force, and when that
-	account is gone.
+	The owner who last chose its value. Null while the default is in force, when
+	`readOnly`, and when that account is gone.
 	"""
 	updatedBy: User
 }
@@ -11744,6 +11758,11 @@ enum ServerSettingErrorCode {
 	A `SECRET` was given, and the server has no `KLAPZ_SETTINGS_KEY` to encrypt it with.
 	"""
 	NO_SETTINGS_KEY
+	"""
+	The server was started with its value, from the environment, which no owner changes:
+	`ServerSetting.readOnly` is true. Only the server's value: a library's own is taken.
+	"""
+	READ_ONLY
 }
 
 """
