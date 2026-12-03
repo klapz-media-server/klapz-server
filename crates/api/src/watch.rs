@@ -11,7 +11,9 @@ use async_graphql::connection::{
     query, Connection, ConnectionNameType, Edge, EdgeNameType, EmptyFields,
 };
 use async_graphql::dataloader::{DataLoader, Loader};
-use async_graphql::{Context, Enum, InputObject, Object, OutputType, Result, SimpleObject, ID};
+use async_graphql::{
+    ComplexObject, Context, Enum, InputObject, Object, OutputType, Result, SimpleObject, ID,
+};
 use klapz_core::metadata::{MetadataItem, StreamKind};
 use klapz_core::page::{Cursor, MAX_ITEMS};
 use klapz_core::tracks::{SubtitleChoice, TrackChoice};
@@ -472,12 +474,37 @@ impl From<DeckReason> for ContinueReason {
 
 /// What a Continue Watching entry says beyond the item.
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct ContinueWatchingEdgeFields {
     /// Why the item is listed.
     pub reason: ContinueReason,
     /// When the work behind it was last played: the film's, or for an episode its series',
     /// which the list is ordered by.
     pub last_viewed_at: DateTime,
+    #[graphql(skip)]
+    pub item: RatingKey,
+    #[graphql(skip)]
+    pub guid: String,
+}
+
+#[ComplexObject]
+impl ContinueWatchingEdgeFields {
+    /// The seeking thumbnail at the point the viewing stopped, a picture of where it resumes:
+    /// a `PreviewThumbnails` address with its time, from the file the item resumes in. Null
+    /// for an entry not started (`UP_NEXT`), and when that file has no thumbnails yet; a
+    /// client then shows the item's artwork.
+    async fn preview_thumbnail_url(&self, context: &Context<'_>) -> Result<Option<String>> {
+        if self.reason != ContinueReason::InProgress {
+            return Ok(None);
+        }
+        let Some(offset) = state_of(context, &self.guid)
+            .await?
+            .and_then(|state| state.0.offset_ms)
+        else {
+            return Ok(None);
+        };
+        crate::media::preview_thumbnail_at(context, self.item, offset).await
+    }
 }
 
 /// Names the connection apart from `ItemConnection`, which shares its node type.
@@ -565,15 +592,18 @@ pub(crate) async fn continue_watching(
                 .edges
                 .extend(entries.into_iter().enumerate().skip(start).take(count).map(
                     |(position, entry)| {
+                        let fields = ContinueWatchingEdgeFields {
+                            reason: entry.reason.into(),
+                            last_viewed_at: entry.last_viewed_at.into(),
+                            item: entry.item.id,
+                            guid: entry.item.guid.clone(),
+                        };
                         Edge::with_additional_fields(
                             OpaqueCursor(Cursor::by_id(
                                 i64::try_from(position).unwrap_or(i64::MAX),
                             )),
                             Item::from_domain(entry.item),
-                            ContinueWatchingEdgeFields {
-                                reason: entry.reason.into(),
-                                last_viewed_at: entry.last_viewed_at.into(),
-                            },
+                            fields,
                         )
                     },
                 ));

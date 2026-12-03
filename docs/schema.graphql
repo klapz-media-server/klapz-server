@@ -1289,6 +1289,13 @@ type ContinueWatchingEdge {
 	"""
 	lastViewedAt: DateTime!
 	"""
+	The seeking thumbnail at the point the viewing stopped, a picture of where it resumes:
+	a `PreviewThumbnails` address with its time, from the file the item resumes in. Null
+	for an entry not started (`UP_NEXT`), and when that file has no thumbnails yet; a
+	client then shows the item's artwork.
+	"""
+	previewThumbnailUrl: String
+	"""
 	A cursor for use in pagination
 	"""
 	cursor: String!

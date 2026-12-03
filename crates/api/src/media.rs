@@ -11,13 +11,13 @@ use klapz_core::metadata::{
 };
 
 use klapz_core::tracks::{selected_tracks, SelectedTracks};
-use klapz_core::StreamId;
+use klapz_core::{RatingKey, StreamId};
 
 use klapz_core::stream::{reads_as_is, FileFormat, PlayerFormat};
 
 use crate::int64::Int64;
 use crate::language::Locale;
-use crate::loader::{FilesLoader, StreamsLoader};
+use crate::loader::{FilesLoader, StreamsLoader, VersionsLoader};
 use crate::node::GlobalId;
 
 pub const VERSION_TYPE: &str = "MediaVersion";
@@ -435,6 +435,67 @@ pub(crate) fn filename_of(path: &str) -> &str {
 
 /// Where thumbnails are served, below which a content's are named by its hash.
 pub const PREVIEWS_PREFIX: &str = "/previews/";
+
+/// The seeking thumbnail shown `position_ms` into an item, as a player resuming it plays it:
+/// its first version, through its files in order. Null when the file at that point has no
+/// thumbnails.
+pub(crate) async fn preview_thumbnail_at(
+    context: &Context<'_>,
+    item: RatingKey,
+    position_ms: i64,
+) -> Result<Option<String>> {
+    let Some(version) = context
+        .data::<DataLoader<VersionsLoader>>()?
+        .load_one(item)
+        .await?
+        .and_then(|versions| versions.into_iter().min_by_key(|version| version.id))
+    else {
+        return Ok(None);
+    };
+    let mut files = context
+        .data::<DataLoader<FilesLoader>>()?
+        .load_one(version.id)
+        .await?
+        .unwrap_or_default();
+    files.sort_by_key(|file| file.position);
+    // A release split across files resumes in the one that holds the position.
+    let mut into = position_ms.max(0);
+    let mut found = None;
+    for (index, file) in files.iter().enumerate() {
+        match file.duration_ms {
+            Some(duration) if into >= duration && index + 1 < files.len() => into -= duration,
+            _ => {
+                found = Some(file);
+                break;
+            }
+        }
+    }
+    let Some(hash) = found
+        .and_then(|file| file.content_hash.as_deref())
+        .and_then(klapz_core::scan::ContentHash::parse)
+    else {
+        return Ok(None);
+    };
+    let kept = context
+        .data::<crate::schema::ApiContext>()?
+        .scans
+        .preview_thumbnails(&hash)
+        .await;
+    Ok(kept.map(|thumbnails| preview_thumbnail_url(&hash, thumbnails, into)))
+}
+
+/// The address of the thumbnail shown `position_ms` into a content, snapped to the
+/// thumbnails' step so that every position near one picture asks for one address.
+fn preview_thumbnail_url(
+    hash: &klapz_core::scan::ContentHash,
+    thumbnails: klapz_core::scan::PreviewThumbnails,
+    position_ms: i64,
+) -> String {
+    let interval = i64::from(thumbnails.interval_ms.max(1));
+    let last = i64::from(thumbnails.picture_count.saturating_sub(1));
+    let step = ((position_ms.max(0) + interval / 2) / interval).min(last);
+    format!("{PREVIEWS_PREFIX}{}/{}", hash.as_str(), step * interval)
+}
 
 /// A file's seeking thumbnails: small pictures about `intervalMs` apart, each at the time of
 /// its frame.
