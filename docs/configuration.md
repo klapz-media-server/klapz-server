@@ -39,6 +39,17 @@ startup.
 | `KLAPZ_TVDB_PIN` | *(none)* | A TVDB subscriber's PIN, which a user-supported key requires. Never built in. Startup logs which providers have a key and from where, never the key. |
 | `KLAPZ_TRANSCODER_CODECS` | *(none)* | Plex's separately distributed codecs (`%LOCALAPPDATA%/Plex Media Server/Codecs/<build>`), which Plex's own binary needs. The rebuilt one has them built in and needs none. |
 
+Every server setting (`Server.settings` on the official API) can also be set from the
+environment, in the variable its key names in upper case with its dots as `_`:
+`TRANSCODER_H264_PRESET=slow`, `GENERAL_PUBLIC_URL=https://media.example.com`,
+`SUBTITLES_TRANSLATION_API_KEY=…` (`ServerSetting.environmentVariable` gives each name). Read
+once at startup, `.env` included, such a value is the server's, in force over the one an owner
+stored; the setting reads as `readOnly` and the API refuses to change it (`READ_ONLY`). What was
+stored is kept for when the variable goes. Libraries are not concerned: one holding a value of
+its own keeps it, and one holding none follows the server's, the variable's. A variable set empty is a
+value (none, for a setting that takes it); one its setting does not take stops the server, named
+without its value. A secret set this way is used as given and needs no `KLAPZ_SETTINGS_KEY`.
+
 `.github/workflows/package.yml` builds the server for Linux (x86_64, arm64), Windows and macOS
 (arm64, x86_64) and publishes the binaries as a release on every push to the default branch:
 the last `vX.Y.Z` tag with its patch raised (minor or major by running the workflow by hand),

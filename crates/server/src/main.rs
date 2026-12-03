@@ -230,12 +230,22 @@ async fn start() -> Result<(), Box<dyn std::error::Error>> {
     let library: Arc<dyn LibraryRepository> =
         Arc::new(SqlLibraryRepository::new(connection.clone()));
     let (artwork_store, matching) = source_metadata(&connection, &images)?;
-    let (scanner, analysis) =
-        commands::scanning(&connection, Arc::clone(&library), &extracts).await;
+    let settings = commands::settings(&connection)?;
+    for key in settings.configured().keys() {
+        tracing::info!(
+            variable = klapz_core::settings::environment_variable(key),
+            "a setting is set by the environment, and read-only"
+        );
+    }
+    let (scanner, analysis) = commands::scanning(
+        &connection,
+        Arc::clone(&library),
+        &extracts,
+        Arc::clone(&settings),
+    )
+    .await;
     // What a stopped server left queued is read from the start.
     analysis.spawn();
-    let settings: Arc<dyn klapz_core::settings::SettingsRepository> =
-        Arc::new(klapz_db::SqlSettingsRepository::new(connection.clone()));
     let detection = BackgroundDetection::new(
         Arc::new(klapz_db::SqlDetectionRepository::new(connection.clone())),
         Arc::clone(&library),
