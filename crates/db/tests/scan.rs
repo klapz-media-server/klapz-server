@@ -16,7 +16,7 @@ use klapz_core::metadata::{
 };
 use klapz_core::page::Window;
 use klapz_core::scan::{
-    AnalysisProgress, MediaTask, NewItem, NewMedia, NewPart, NewSidecar, QueueFilter,
+    AnalysisProgress, ContentHash, MediaTask, NewItem, NewMedia, NewPart, NewSidecar, QueueFilter,
     ScanRepository, ShowKey, Stored, TaskScope, TaskSwitch,
 };
 use klapz_core::settings::Switch;
@@ -848,6 +848,38 @@ async fn measuring_a_file_rewrites_its_rates_on_the_tracks_its_headers_gave() {
 }
 
 #[tokio::test]
+async fn a_content_hash_read_again_is_kept_for_the_file_and_its_other_tasks() {
+    let (_, scan, _) = seeded().await;
+    let mut soul = probe("soul");
+    soul.file.content_hash = None;
+    soul.deep = None;
+    scan.add_item(FILMS, soul_with(&soul), NOW).await.unwrap();
+    let file = scan.queued_files(1, &QueueFilter::default()).await.unwrap()[0].clone();
+    scan.store_headers(&file, Some(&soul), NOW).await.unwrap();
+    let packets = scan.queued_file(file.part).await.unwrap().unwrap();
+    scan.store_measurement(&packets, None, NOW).await.unwrap();
+
+    let subtitles = scan.queued_file(file.part).await.unwrap().unwrap();
+    assert_eq!(subtitles.task, MediaTask::Subtitles);
+    assert_eq!(subtitles.content_hash, None);
+    let hash = ContentHash::parse("782e3038c7290470c29320a840e5f92123912e56").unwrap();
+    assert_eq!(
+        scan.store_content_hash(&subtitles, &hash).await.unwrap(),
+        Stored::Written
+    );
+    assert_eq!(scan.finish_task(&subtitles).await.unwrap(), Stored::Written);
+    let thumbnails = scan.queued_file(file.part).await.unwrap().unwrap();
+    assert_eq!(thumbnails.task, MediaTask::PreviewThumbnails);
+    assert_eq!(thumbnails.content_hash, Some(hash.clone()));
+
+    assert_eq!(
+        scan.store_content_hash(&subtitles, &hash).await.unwrap(),
+        Stored::Stale,
+        "a task no longer queued stores nothing"
+    );
+}
+
+#[tokio::test]
 async fn a_measured_file_keeps_its_extractions_until_each_is_finished() {
     let (_, scan, _) = seeded().await;
     let soul = probe("soul");
@@ -1440,10 +1472,14 @@ async fn the_queue_a_stopped_server_left_is_read_by_the_next_one() {
     );
     analysis.analyze_library(SERIES).await.unwrap();
 
+    let mut reads = reader.reads.lock().unwrap().clone();
+    reads.sort_unstable();
     assert_eq!(
-        *reader.reads.lock().unwrap(),
-        ["headers", "packets", "packets"],
-        "what was read before is not read again; the captured probe states no content hash,          which leaves nothing to keep extracted files by"
+        reads,
+        ["headers", "headers", "headers", "headers", "headers", "packets", "packets"],
+        "what was read before is not read again, but the captured probe states no content \
+         hash: each of the four extractions reads the headers again for one, and finding none \
+         extracts nothing"
     );
     let scan = SqlScanRepository::new(connection.clone());
     assert_eq!(

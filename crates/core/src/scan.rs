@@ -567,6 +567,14 @@ pub trait ScanRepository: Send + Sync + std::fmt::Debug {
         now: i64,
     ) -> Result<Stored, ScanError>;
 
+    /// Records the content hash of a file whose headers were read without one, read again for
+    /// a task that keeps its result by it. The task stays queued.
+    async fn store_content_hash(
+        &self,
+        file: &QueuedFile,
+        hash: &ContentHash,
+    ) -> Result<Stored, ScanError>;
+
     /// Takes a task whose result is kept outside storage off the queue: an extraction, done or
     /// failed.
     async fn finish_task(&self, file: &QueuedFile) -> Result<Stored, ScanError>;

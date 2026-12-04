@@ -84,7 +84,9 @@ reads is `.plexignore` (`MAX_IGNORE_FILE`).
   Dolby Vision profile 5 stays as decoded. Frame signals are not.
 - Subtitles and thumbnails go through `MediaExtractor` and live on disk by content hash, not in
   storage (`server::extracts`, `KLAPZ_EXTRACTS_DIR`), built in a working directory and moved in
-  whole; found there, not made again for any copy; no content hash, no extraction.
+  whole; found there, not made again for any copy. A file without a content hash has its
+  headers read again for it (`ScanRepository::store_content_hash`, the task left queued);
+  still none, no extraction.
 - Each task, the queue's or a player's read, and each item being matched is an `Activity`
   while it runs (`ActivityWork::{File, Matching}`, one id sequence in `scan::Activities`;
   `ScanControl::activities`, `activities` on the official API, for a library's admins), gone

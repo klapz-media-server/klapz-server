@@ -499,6 +499,23 @@ impl ScanRepository for SqlScanRepository {
         Ok(Stored::Written)
     }
 
+    async fn store_content_hash(
+        &self,
+        file: &QueuedFile,
+        hash: &ContentHash,
+    ) -> Result<Stored, ScanError> {
+        let _writing = self.writes.lock().await;
+        let transaction = self.connection.begin().await.map_err(storage)?;
+        let Some(stored) = still_queued(&transaction, file).await.map_err(storage)? else {
+            return Ok(Stored::Stale);
+        };
+        let mut part = stored.into_active_model();
+        part.content_hash = ActiveValue::Set(Some(hash.as_str().to_owned()));
+        part.update(&transaction).await.map_err(storage)?;
+        transaction.commit().await.map_err(storage)?;
+        Ok(Stored::Written)
+    }
+
     async fn finish_task(&self, file: &QueuedFile) -> Result<Stored, ScanError> {
         let _writing = self.writes.lock().await;
         let transaction = self.connection.begin().await.map_err(storage)?;
