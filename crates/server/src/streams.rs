@@ -43,9 +43,9 @@ use klapz_core::settings::{self, SettingsRepository};
 use klapz_core::sidecar::{SidecarError, SidecarSource};
 use klapz_core::stream::SubtitleFormat as PlayerSubtitleFormat;
 use klapz_core::stream::{
-    Delivery, DynamicRange, FallbackRefusal, StartedStream, StreamChapter, StreamEngine,
-    StreamError, StreamOrder, StreamProtocol, StreamQuality, StreamTrack, SubtitleFile,
-    SubtitleMedia, SubtitleOutput,
+    Delivery, DolbyVisionSignal, DynamicRange, FallbackRefusal, StartedStream, StreamChapter,
+    StreamEngine, StreamError, StreamOrder, StreamProtocol, StreamQuality, StreamTrack,
+    SubtitleFile, SubtitleMedia, SubtitleOutput,
 };
 use klapz_transcoder::adapt;
 use klapz_transcoder::media::{read_sidecar, resolve_sidecar, resolve_within};
@@ -124,6 +124,8 @@ struct Conversion {
     markers: Vec<Marker>,
     /// What the manifest signals, in its protocol's way; empty for nothing.
     chapters: Vec<StreamChapter>,
+    /// The codecs of the Dolby Vision its copy keeps.
+    dolby_vision_codecs: Option<String>,
 }
 
 /// A subtitle track of the file served beside a conversion.
@@ -239,6 +241,14 @@ impl Picture {
 
 fn track(track: &StreamTrack) -> Track {
     crate::subtitle_files::engine_track(track)
+}
+
+/// Bits per second: the encoder's rate for converted audio, the track's own for a copy.
+fn audio_bandwidth(plan: &StreamPlan, audio: &StreamTrack) -> i64 {
+    match plan.audio {
+        AudioAction::ConvertToAac => i64::from(plan.audio_kbps()) * 1000,
+        AudioAction::Copy => i64::from(audio.bitrate.unwrap_or(0)),
+    }
 }
 
 /// Milliseconds of a media's timeline in seconds, none below zero.
@@ -362,7 +372,7 @@ const fn adaptation_of(quality: StreamQuality) -> Adaptation {
 /// copy of the video as it is; one that displays SDR never does.
 fn ladder_limits(order: &StreamOrder, tone_map: bool) -> Limits {
     Limits {
-        tone_map: tone_map && !order.limits.hdr,
+        tone_map: tone_map && !order.displays_hdr(),
         max_video_kbps: order.limits.max_video_bitrate.map(|bits| bits / 1000),
         convert_audio: order.limits.convert_audio,
         adaptation: adaptation_of(order.limits.quality),
@@ -527,7 +537,7 @@ impl Streams {
         match decision {
             ToneMapDecision::ToSdr(tone_map) => Some(tone_map),
             ToneMapDecision::AsIs => None,
-            ToneMapDecision::Unsupported if order.limits.hdr => None,
+            ToneMapDecision::Unsupported if order.displays_hdr() => None,
             ToneMapDecision::Unsupported => {
                 tracing::warn!(
                     path = %order.source.path,
@@ -672,15 +682,13 @@ impl Streams {
                 text_subtitles: text_subtitles(&order),
                 h264: self.h264_tuning().await,
                 tone_map,
+                dolby_vision_profile: order.kept_dolby_vision().map(|signal| signal.profile),
             })
             .await
             .map_err(stream_error)?;
 
         let picture = Picture::of(measured, &top);
-        let audio_bandwidth = match top.audio {
-            AudioAction::ConvertToAac => i64::from(top.audio_kbps()) * 1000,
-            AudioAction::Copy => i64::from(measured.audio.bitrate.unwrap_or(0)),
-        };
+        let audio_bandwidth = audio_bandwidth(&top, &measured.audio);
         let conversion = Arc::new(Conversion {
             protocol,
             ladder,
@@ -692,6 +700,7 @@ impl Streams {
             subtitle_files: served_subtitles(&order),
             media: media_of(&order),
             markers: order.markers.clone(),
+            dolby_vision_codecs: order.kept_dolby_vision().map(dolby_vision_codecs),
             chapters: order.chapters,
         });
         let (id, token) = self.admit(order.key, Content::Converted(Arc::clone(&conversion)));
@@ -1096,6 +1105,7 @@ async fn dash(
         subtitle: conversion.subtitle.as_ref(),
         markers: &conversion.markers,
         chapters: &conversion.chapters,
+        dolby_vision: conversion.dolby_vision_codecs.as_deref(),
     });
     Ok(([(header::CONTENT_TYPE, "application/dash+xml")], body).into_response())
 }
@@ -1408,6 +1418,8 @@ struct DashManifest<'a> {
     subtitle: Option<&'a TextSubtitle>,
     markers: &'a [Marker],
     chapters: &'a [StreamChapter],
+    /// The codecs of the Dolby Vision the copy keeps, which the transcoder does not name.
+    dolby_vision: Option<&'a str>,
 }
 
 /// The value of `name` on the `Representation` element with this id.
@@ -1418,6 +1430,26 @@ fn representation_attribute<'a>(written: &'a str, id: u32, name: &str) -> Option
     let key = format!("{name}=\"");
     let value = &element[element.find(&key)? + key.len()..];
     Some(&value[..value.find('"')?])
+}
+
+/// Dolby Vision as a DASH manifest names it, from its configuration record: the copy's init
+/// segment carries the record, but the transcoder names only HEVC's base layer, or nothing under
+/// profile 5's `dvh1` sample entry.
+fn dolby_vision_codecs(signal: DolbyVisionSignal) -> String {
+    format!("dvh1.{:02}.{:02}", signal.profile, signal.level)
+}
+
+/// The copy's codecs: its Dolby Vision's when it keeps it, the transcoder's otherwise. A
+/// transcoder that cannot name them writes them empty (HEVC copied from Matroska, before
+/// klapz-ffmpeg read its hvcC), and a player drops a representation it cannot name: `None`.
+fn copied_codecs<'a>(manifest: &DashManifest<'a>) -> Option<&'a str> {
+    if manifest.dolby_vision.is_some() {
+        return manifest.dolby_vision;
+    }
+    match representation_attribute(manifest.written, 0, "codecs") {
+        Some("") => None,
+        written => Some(written.unwrap_or(ENCODED_VIDEO_CODECS)),
+    }
 }
 
 fn dash_manifest(manifest: &DashManifest<'_>) -> String {
@@ -1436,16 +1468,12 @@ fn dash_manifest(manifest: &DashManifest<'_>) -> String {
          \t\t\t</SegmentTemplate>",
         segment = manifest.segment_seconds
     );
-    // A transcoder that cannot name a copy's codecs writes them empty (HEVC copied from
-    // Matroska, before klapz-ffmpeg read its hvcC), and a player drops a representation it
-    // cannot name. Beside encodes, the copy is left out: announcing it would only hide it.
-    let copied_codecs = match representation_attribute(manifest.written, 0, "codecs") {
-        Some("") => None,
-        written => Some(written.unwrap_or(ENCODED_VIDEO_CODECS)),
-    };
+    let copied_codecs = copied_codecs(manifest);
     // WebM for copied VP8.
     let copied_type =
         representation_attribute(manifest.written, 0, "mimeType").unwrap_or("video/mp4");
+    // Beside encodes, a copy the transcoder could not name is left out: announcing it would only
+    // hide it.
     let encodes = manifest.pictures.iter().any(|picture| !picture.copied);
     if copied_codecs.is_none() && manifest.pictures.iter().any(|picture| picture.copied) {
         tracing::warn!(
@@ -1991,6 +2019,7 @@ mod tests {
             subtitle: None,
             markers: &[],
             chapters: &[],
+            dolby_vision: None,
         });
         assert!(text.contains("type=\"static\""));
         assert!(text.contains("mediaPresentationDuration=\"PT2H0M0S\""));
@@ -2027,6 +2056,7 @@ mod tests {
             subtitle: None,
             markers: &[],
             chapters: &[],
+            dolby_vision: None,
         });
         assert_eq!(text.matches("mimeType=\"video/mp4\"").count(), 2);
         assert!(text.contains(r#"xmlns:klapz="urn:klapz:stream:delivery""#));
@@ -2065,6 +2095,7 @@ mod tests {
                 subtitle: None,
                 markers: &[],
                 chapters: &[],
+                dolby_vision: None,
             })
         };
         let text = manifest(&[COPIED, encoded]);
@@ -2100,6 +2131,7 @@ mod tests {
             subtitle: None,
             markers: &[],
             chapters: &[],
+            dolby_vision: None,
         });
         assert!(text.contains(r#"<Representation id="0" mimeType="video/webm" codecs="vp8""#));
         assert!(
@@ -2134,6 +2166,7 @@ mod tests {
             subtitle: Some(&subtitle),
             markers: &[],
             chapters: &[],
+            dolby_vision: None,
         });
         assert_eq!(text.matches("<AdaptationSet").count(), 3);
         assert!(
@@ -2195,6 +2228,7 @@ mod tests {
             },
             markers: Vec::new(),
             chapters: Vec::new(),
+            dolby_vision_codecs: None,
         }
     }
 
@@ -2328,6 +2362,7 @@ mod tests {
             subtitle: None,
             chapters: &chapters,
             markers: &[],
+            dolby_vision: None,
         });
         let stream = text.find("<EventStream").unwrap();
         // A period lists its events before its adaptation sets.
@@ -2471,6 +2506,7 @@ mod tests {
             subtitle: None,
             markers: &markers(),
             chapters: &[],
+            dolby_vision: None,
         });
         assert!(text.contains(r#"xmlns:marker="urn:klapz:marker""#));
         assert!(text.contains(
@@ -2498,6 +2534,7 @@ mod tests {
             subtitle: None,
             markers: &[],
             chapters: &[],
+            dolby_vision: None,
         });
         assert!(!without.contains("EventStream"));
     }
@@ -2580,6 +2617,7 @@ mod tests {
                 frame_rate: None,
                 duration_ms: Some(1000),
                 dynamic_range: DynamicRange::Sdr,
+                dolby_vision: None,
                 content_hash: None,
                 video: track("h264"),
                 audio: track("aac"),
@@ -2594,6 +2632,58 @@ mod tests {
             chapters: Vec::new(),
             asked_at: Instant::now(),
         }
+    }
+
+    #[test]
+    fn a_dolby_vision_copy_is_announced_by_its_profile_and_level() {
+        // Under profile 5's `dvh1` sample entry the transcoder names nothing; under profile 8's
+        // `hvc1` it names the base layer.
+        const PROFILE_5: &str = r#"<Representation id="0" mimeType="video/mp4" codecs="" bandwidth="19337522" width="3840">
+<Representation id="1" mimeType="audio/mp4" codecs="mp4a.40.2" bandwidth="256000" audioSamplingRate="48000">"#;
+        const PROFILE_8: &str = r#"<Representation id="0" mimeType="video/mp4" codecs="hvc1.2.4.L153.90" bandwidth="19337522" width="3840">
+<Representation id="1" mimeType="audio/mp4" codecs="mp4a.40.2" bandwidth="256000" audioSamplingRate="48000">"#;
+        let manifest = |written, profile| {
+            dash_manifest(&DashManifest {
+                address: &address(),
+                duration_ms: 1_552_544,
+                segment_seconds: 5,
+                pictures: &[COPIED],
+                audio_bandwidth: 256_000,
+                audio_copied: false,
+                written,
+                subtitle: None,
+                markers: &[],
+                chapters: &[],
+                dolby_vision: Some(&dolby_vision_codecs(DolbyVisionSignal {
+                    profile,
+                    level: 6,
+                })),
+            })
+        };
+        assert!(
+            manifest(PROFILE_5, 5).contains(r#"id="0" mimeType="video/mp4" codecs="dvh1.05.06""#)
+        );
+        assert!(
+            manifest(PROFILE_8, 8).contains(r#"id="0" mimeType="video/mp4" codecs="dvh1.08.06""#)
+        );
+    }
+
+    #[test]
+    fn a_player_decoding_the_sources_dolby_vision_keeps_the_copy() {
+        let scratch = Scratch::new("dolby-vision-limits");
+        let mut asked = order(&scratch);
+        asked.source.dolby_vision = Some(DolbyVisionSignal {
+            profile: 5,
+            level: 6,
+        });
+        asked.delivery = Delivery::Converted(StreamProtocol::Dash);
+        asked.limits.dolby_vision_profiles = vec![8];
+        assert!(ladder_limits(&asked, true).tone_map, "profile 8 is not 5");
+        asked.delivery = Delivery::Converted(StreamProtocol::Hls);
+        asked.limits.dolby_vision_profiles = vec![5, 8];
+        assert!(ladder_limits(&asked, true).tone_map, "kept over DASH alone");
+        asked.delivery = Delivery::Converted(StreamProtocol::Dash);
+        assert!(!ladder_limits(&asked, true).tone_map);
     }
 
     #[test]

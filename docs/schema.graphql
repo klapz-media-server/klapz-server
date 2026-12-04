@@ -12846,6 +12846,12 @@ input StartStreamInput {
 	"""
 	hdr: Boolean! = false
 	"""
+	The Dolby Vision profiles the player decodes (`5`, `8`): a copy of Dolby Vision video in
+	one of them keeps it, announced as `dvh1` over DASH, whether or not `hdr` is set. Left out,
+	a copy is announced as the codec of its base layer.
+	"""
+	dolbyVisionProfiles: [Int!]
+	"""
 	How the quality follows the link.
 	"""
 	quality: StreamQualityType! = FIXED
