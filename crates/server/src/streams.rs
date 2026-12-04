@@ -1278,12 +1278,21 @@ async fn rendition_part(
                 .transcoder
                 .dash_chunk(&key, track, number)
                 .await?;
-            let response = served(files, "video/mp4", request).await;
+            let content_type = dash_segment_type(&files);
+            let response = served(files, content_type, request).await;
             Ok(match track {
                 DashTrack::Video(_) if server_adapted => measured(response, report),
                 _ => response,
             })
         }
+    }
+}
+
+/// A DASH segment's type, after the file the process wrote: `WebM` for copied VP8.
+fn dash_segment_type(files: &[PathBuf]) -> &'static str {
+    match files.first().and_then(|file| file.extension()) {
+        Some(extension) if extension == "webm" => "video/webm",
+        _ => "video/mp4",
     }
 }
 
@@ -1434,6 +1443,9 @@ fn dash_manifest(manifest: &DashManifest<'_>) -> String {
         Some("") => None,
         written => Some(written.unwrap_or(ENCODED_VIDEO_CODECS)),
     };
+    // WebM for copied VP8.
+    let copied_type =
+        representation_attribute(manifest.written, 0, "mimeType").unwrap_or("video/mp4");
     let encodes = manifest.pictures.iter().any(|picture| !picture.copied);
     if copied_codecs.is_none() && manifest.pictures.iter().any(|picture| picture.copied) {
         tracing::warn!(
@@ -1454,16 +1466,16 @@ fn dash_manifest(manifest: &DashManifest<'_>) -> String {
         .unwrap_or("2");
     let mut videos = String::new();
     for (rendition, picture) in manifest.pictures.iter().enumerate() {
-        let codecs = match (picture.copied, copied_codecs) {
-            (false, _) => ENCODED_VIDEO_CODECS,
-            (true, Some(codecs)) => codecs,
+        let (mime_type, codecs) = match (picture.copied, copied_codecs) {
+            (false, _) => ("video/mp4", ENCODED_VIDEO_CODECS),
+            (true, Some(codecs)) => (copied_type, codecs),
             (true, None) if encodes => continue,
-            (true, None) => "",
+            (true, None) => (copied_type, ""),
         };
         // Writing to a `String` cannot fail.
         let _ = write!(
             videos,
-            "\t\t\t<Representation id=\"{rendition}\" mimeType=\"video/mp4\" codecs=\"{codecs}\" \
+            "\t\t\t<Representation id=\"{rendition}\" mimeType=\"{mime_type}\" codecs=\"{codecs}\" \
              bandwidth=\"{}\" width=\"{}\" height=\"{}\" klapz:delivery=\"{}\">\n\
              \t\t\t</Representation>\n",
             picture.video_bandwidth,
@@ -2064,6 +2076,44 @@ mod tests {
         );
         // A copy alone is all there is to announce.
         assert!(manifest(&[COPIED]).contains(r#"id="0" mimeType="video/mp4" codecs="""#));
+    }
+
+    #[test]
+    fn a_vp8_copy_is_announced_as_the_webm_the_process_wrote_beside_mp4_encodes() {
+        // As klapz-ffmpeg wrote it for VP8 copied from WebM, the audio converted.
+        const VP8: &str = r#"<Representation id="0" mimeType="video/webm" codecs="vp8" bandwidth="1002334" width="640" height="360" sar="1:1">
+<Representation id="1" mimeType="audio/mp4" codecs="mp4a.40.2" bandwidth="256000" audioSamplingRate="48000">"#;
+        let encoded = Picture {
+            video_bandwidth: 300_000,
+            width: 480,
+            height: 268,
+            copied: false,
+        };
+        let text = dash_manifest(&DashManifest {
+            address: &address(),
+            duration_ms: 30_000,
+            segment_seconds: 5,
+            pictures: &[COPIED, encoded],
+            audio_bandwidth: 256_000,
+            audio_copied: false,
+            written: VP8,
+            subtitle: None,
+            markers: &[],
+            chapters: &[],
+        });
+        assert!(text.contains(r#"<Representation id="0" mimeType="video/webm" codecs="vp8""#));
+        assert!(
+            text.contains(r#"<Representation id="1" mimeType="video/mp4" codecs="avc1.640028""#)
+        );
+        assert!(text.contains(r#"<Representation id="audio" mimeType="audio/mp4""#));
+    }
+
+    #[test]
+    fn serves_a_dash_segment_as_the_format_it_was_written_in() {
+        let webm = [PathBuf::from("run-0").join("chunk-stream0-00001.webm")];
+        let mp4 = [PathBuf::from("run-0").join("chunk-stream1-00001.m4s")];
+        assert_eq!(dash_segment_type(&webm), "video/webm");
+        assert_eq!(dash_segment_type(&mp4), "video/mp4");
     }
 
     #[test]

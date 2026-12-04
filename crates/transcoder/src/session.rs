@@ -311,6 +311,8 @@ struct Run {
     /// The segment it was started at, as the player numbers them.
     start_chunk: u32,
     directory: PathBuf,
+    /// The format of its DASH video files.
+    video_segments: SegmentFormat,
     /// HLS files, as the process announced them.
     segments: BTreeMap<u32, Announced>,
     ended: bool,
@@ -325,7 +327,10 @@ impl Run {
     /// once a file after it proves that none will.
     fn written(&self, protocol: Protocol, stream: u32, number: u32) -> Option<PathBuf> {
         let path = |number: u32| match protocol {
-            Protocol::Dash => self.directory.join(chunk_name(stream, number + 1)),
+            Protocol::Dash => {
+                self.directory
+                    .join(chunk_name(stream, number + 1, self.video_segments))
+            }
             Protocol::Hls => self.directory.join(hls_name(number)),
         };
         let whole = |number: u32| match protocol {
@@ -360,7 +365,7 @@ impl Run {
         // HLS file is looked for on disk too, in case its announcement never came.
         let on_disk = (number..=number.saturating_add(SEGMENTS_WITHOUT_KEY_FRAME)).any(|n| {
             let name = match protocol {
-                Protocol::Dash => chunk_name(stream, n + 1),
+                Protocol::Dash => chunk_name(stream, n + 1, self.video_segments),
                 Protocol::Hls => hls_name(n),
             };
             self.directory.join(name).exists()
@@ -619,18 +624,21 @@ impl Session {
                 .rev()
                 .filter(|run| run.start_chunk <= number)
                 .take(if only_newest { 1 } else { usize::MAX })
-                .map(|run| run.directory.join(chunk_name(stream, number + 1)))
+                .map(|run| {
+                    run.directory
+                        .join(chunk_name(stream, number + 1, run.video_segments))
+                })
                 .find(|path| path.exists())
         })
     }
 
     /// Whether the running process will reach this chunk soon without being told to.
     fn will_reach(&self, stream: u32, number: u32) -> bool {
-        let Some((directory, first)) = self.with_progress(|progress| {
+        let Some((directory, first, video_segments)) = self.with_progress(|progress| {
             progress
                 .current()
                 .filter(|run| !run.ended)
-                .map(|run| (run.directory.clone(), run.start_chunk))
+                .map(|run| (run.directory.clone(), run.start_chunk, run.video_segments))
         }) else {
             return false;
         };
@@ -639,7 +647,10 @@ impl Session {
         }
         // A chunk being written carries a `.tmp` suffix until it is whole.
         let in_progress = directory
-            .join(format!("{}.tmp", chunk_name(stream, number + 1)))
+            .join(format!(
+                "{}.tmp",
+                chunk_name(stream, number + 1, video_segments)
+            ))
             .exists();
         let margin = self.margin();
         // A run that has written nothing yet is at its start, as the HLS frontier is: judged
@@ -647,8 +658,11 @@ impl Session {
         // two requests straddling it restart each other's.
         number <= first.saturating_add(margin)
             || in_progress
-            || (number.saturating_sub(margin).max(first)..number)
-                .any(|earlier| directory.join(chunk_name(stream, earlier + 1)).exists())
+            || (number.saturating_sub(margin).max(first)..number).any(|earlier| {
+                directory
+                    .join(chunk_name(stream, earlier + 1, video_segments))
+                    .exists()
+            })
     }
 
     /// The finished HLS segment `number`, by the same rule as [`Self::written_chunk`].
@@ -794,12 +808,39 @@ impl Session {
     }
 }
 
-fn chunk_name(stream: u32, file: u32) -> String {
-    format!("chunk-stream{stream}-{file:05}.m4s")
+/// How a DASH run writes its video: fragmented MP4, or `WebM` for copied VP8, which the mov
+/// muxer cannot write and browsers read only from `WebM`. The audio, AAC or MP3 by then, is
+/// always MP4.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SegmentFormat {
+    Mp4,
+    WebM,
 }
 
-fn init_name(stream: u32) -> String {
-    format!("init-stream{stream}.m4s")
+impl SegmentFormat {
+    fn of(plan: &StreamPlan, video: &Track) -> Self {
+        if plan.video == VideoAction::Copy && video.codec == "vp8" {
+            Self::WebM
+        } else {
+            Self::Mp4
+        }
+    }
+
+    /// The extension ffmpeg gives the files of stream `stream`, the video being stream 0.
+    const fn extension(self, stream: u32) -> &'static str {
+        match (self, stream) {
+            (Self::WebM, 0) => "webm",
+            _ => "m4s",
+        }
+    }
+}
+
+fn chunk_name(stream: u32, file: u32, video: SegmentFormat) -> String {
+    format!("chunk-stream{stream}-{file:05}.{}", video.extension(stream))
+}
+
+fn init_name(stream: u32, video: SegmentFormat) -> String {
+    format!("init-stream{stream}.{}", video.extension(stream))
 }
 
 fn hls_name(number: u32) -> String {
@@ -890,18 +931,29 @@ fn hls_output(callback: &str, seconds: u32, first_file: u32, absolute: bool) -> 
 /// This build keeps the chunks on a grid of `seconds` even when copying video, so their number
 /// says where they are in time: 494 chunks of 5 seconds for 2467 seconds. The grid starts where
 /// the run does, though, unless `absolute` puts it on the media's, as for [`hls_output`].
-fn dash_output(callback: &str, seconds: u32, first_file: u32, absolute: bool) -> Vec<String> {
+fn dash_output(
+    callback: &str,
+    seconds: u32,
+    first_file: u32,
+    absolute: bool,
+    video: SegmentFormat,
+) -> Vec<String> {
     let mut args = strings(&["-f", "dash", "-seg_duration", &seconds.to_string()]);
     if absolute {
         args.extend(strings(&["-absolute_segments", "1"]));
     }
+    // `auto` writes VP8 as WebM and AAC or MP3 as MP4, each file named after its own format.
+    let (segment_type, extension) = match video {
+        SegmentFormat::Mp4 => ("mp4", "m4s"),
+        SegmentFormat::WebM => ("auto", "$ext$"),
+    };
     args.extend(strings(&[
         "-dash_segment_type",
-        "mp4",
+        segment_type,
         "-init_seg_name",
-        "init-stream$RepresentationID$.m4s",
+        &format!("init-stream$RepresentationID$.{extension}"),
         "-media_seg_name",
-        "chunk-stream$RepresentationID$-$Number%05d$.m4s",
+        &format!("chunk-stream$RepresentationID$-$Number%05d$.{extension}"),
         "-window_size",
         "5",
         "-delete_removed",
@@ -1253,7 +1305,13 @@ fn stream_arguments(
     }
     args.extend(match request.protocol {
         Protocol::Hls => hls_output(run.callback, seconds, run.first_file, client),
-        Protocol::Dash => dash_output(run.callback, seconds, run.first_file, client),
+        Protocol::Dash => dash_output(
+            run.callback,
+            seconds,
+            run.first_file,
+            client,
+            SegmentFormat::of(run.plan, &request.video),
+        ),
     });
     if let Some(Burn::Text {
         track: subtitle, ..
@@ -1711,6 +1769,7 @@ impl Transcoder {
                 rendition: request.rendition_of(rung),
                 start_chunk: chunk,
                 directory,
+                video_segments: SegmentFormat::of(plan, &request.video),
                 segments: BTreeMap::new(),
                 ended: false,
                 completed: false,
@@ -2015,7 +2074,11 @@ impl Transcoder {
                     Protocol::Dash => {
                         let first = run.start_chunk + 1;
                         let count = (first..u32::MAX)
-                            .take_while(|file| run.directory.join(chunk_name(0, *file)).exists())
+                            .take_while(|file| {
+                                run.directory
+                                    .join(chunk_name(0, *file, run.video_segments))
+                                    .exists()
+                            })
                             .count();
                         f64::from(run.start_chunk) * seconds + count as f64 * seconds
                     }
@@ -2163,12 +2226,12 @@ impl Transcoder {
                             first
                         };
                         (earliest..=first).any(|file| {
-                            let name = chunk_name(stream, file);
+                            let name = chunk_name(stream, file, run.video_segments);
                             run.directory.join(&name).exists()
                                 || run.directory.join(format!("{name}.tmp")).exists()
                         })
                     })
-                    .map(|run| run.directory.join(init_name(stream)))
+                    .map(|run| run.directory.join(init_name(stream, run.video_segments)))
             })
         };
         if let DashTrack::Video(rendition) = track {
@@ -2706,6 +2769,45 @@ mod tests {
         assert!(!filter(Protocol::Dash, AudioAction::ConvertToAac));
     }
 
+    #[test]
+    fn copied_vp8_goes_in_webm_segments_beside_mp4_audio() {
+        let segments = |codec: &str| {
+            let mut asked = request(AudioAction::ConvertToAac);
+            asked.protocol = Protocol::Dash;
+            asked.video = track(0, codec, "en");
+            let args = arguments(&asked, 1, None);
+            let value = |name: &str| {
+                let at = args.iter().position(|arg| arg == name).unwrap();
+                args[at + 1].clone()
+            };
+            [
+                value("-dash_segment_type"),
+                value("-init_seg_name"),
+                value("-media_seg_name"),
+            ]
+        };
+        assert_eq!(
+            segments("vp8"),
+            [
+                "auto",
+                "init-stream$RepresentationID$.$ext$",
+                "chunk-stream$RepresentationID$-$Number%05d$.$ext$"
+            ]
+        );
+        assert_eq!(segments("vp9")[0], "mp4");
+
+        let vp8 = SegmentFormat::of(
+            &StreamPlan {
+                video: VideoAction::Copy,
+                audio: AudioAction::ConvertToAac,
+            },
+            &track(0, "vp8", "en"),
+        );
+        assert_eq!(init_name(0, vp8), "init-stream0.webm");
+        assert_eq!(chunk_name(0, 3, vp8), "chunk-stream0-00003.webm");
+        assert_eq!(chunk_name(1, 3, vp8), "chunk-stream1-00003.m4s");
+    }
+
     /// From the reference's log: film 513702 limited to 2 Mbps, H.264 at 0 and E-AC-3 at 1.
     const CAPTURED_ENCODE: &str = "-codec:0 h264 -codec:1 eac3_mf -analyzeduration 20000000 \
 -probesize 20000000 -i CB/source -start_at_zero -copyts -fps_mode cfr -y -nostats -loglevel quiet \
@@ -3236,7 +3338,12 @@ mod tests {
     /// Writes DASH segment files into a run's directory, as the process names them once whole.
     fn write_chunks(run: &Run, stream: u32, numbers: &[u32]) {
         for number in numbers {
-            std::fs::write(run.directory.join(chunk_name(stream, number + 1)), b"").unwrap();
+            std::fs::write(
+                run.directory
+                    .join(chunk_name(stream, number + 1, SegmentFormat::Mp4)),
+                b"",
+            )
+            .unwrap();
         }
     }
 
@@ -3267,7 +3374,7 @@ mod tests {
         assert_eq!(video(1, 1), None);
         // The audio of any rung.
         let audio = session.chosen_file(Some(DashTrack::Audio), 0, 2).unwrap();
-        assert!(audio.ends_with(Path::new("run-1").join(chunk_name(1, 3))));
+        assert!(audio.ends_with(Path::new("run-1").join(chunk_name(1, 3, SegmentFormat::Mp4))));
     }
 
     #[test]
@@ -3278,7 +3385,9 @@ mod tests {
         write_chunks(&run, 0, &[0, 2]);
         let session = session_with(chosen(Protocol::Dash), directory, vec![run]);
         let video = |number| session.chosen_file(Some(DashTrack::Video(0)), 0, number);
-        assert!(video(1).unwrap().ends_with(chunk_name(0, 1)));
+        assert!(video(1)
+            .unwrap()
+            .ends_with(chunk_name(0, 1, SegmentFormat::Mp4)));
         // Not until a later file proves that segment 3 has none of its own.
         assert_eq!(video(3), None);
     }
@@ -3291,8 +3400,12 @@ mod tests {
         write_chunks(&run, 0, &[511, 513]);
         let session = session_with(chosen(Protocol::Dash), directory, vec![run]);
         let video = |number| session.chosen_file(Some(DashTrack::Video(0)), 0, number);
-        assert!(video(512).unwrap().ends_with(chunk_name(0, 512)));
-        assert!(video(513).unwrap().ends_with(chunk_name(0, 514)));
+        assert!(video(512)
+            .unwrap()
+            .ends_with(chunk_name(0, 512, SegmentFormat::Mp4)));
+        assert!(video(513)
+            .unwrap()
+            .ends_with(chunk_name(0, 514, SegmentFormat::Mp4)));
     }
 
     #[test]
@@ -3326,6 +3439,7 @@ mod tests {
             rendition: 0,
             start_chunk,
             directory,
+            video_segments: SegmentFormat::Mp4,
             segments: BTreeMap::new(),
             ended: false,
             completed: false,
@@ -3376,8 +3490,16 @@ mod tests {
         let directory = scratch_directory();
         let first = run_in(directory.join("run-0"), 0, 0, 0);
         let second = run_in(directory.join("run-1"), 1, 1, 40);
-        std::fs::write(first.directory.join(chunk_name(0, 46)), b"top rung").unwrap();
-        std::fs::write(first.directory.join(chunk_name(0, 10)), b"top rung").unwrap();
+        std::fs::write(
+            first.directory.join(chunk_name(0, 46, SegmentFormat::Mp4)),
+            b"top rung",
+        )
+        .unwrap();
+        std::fs::write(
+            first.directory.join(chunk_name(0, 10, SegmentFormat::Mp4)),
+            b"top rung",
+        )
+        .unwrap();
         let mut asked = encoded(1920, 1080, 20_000, 256, 16);
         asked.ladder.adaptation = adaptation;
         session_with(asked, directory, vec![first, second])
@@ -3578,7 +3700,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_wait_ends_as_soon_as_the_session_is_stopped() {
         let session = session_writing_to(scratch_directory(), false);
-        let missing = session.directory.join(chunk_name(0, 1));
+        let missing = session.directory.join(chunk_name(0, 1, SegmentFormat::Mp4));
         let stopped = Arc::clone(&session);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -3648,7 +3770,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_running_process_gets_the_full_wait() {
         let session = session_writing_to(scratch_directory(), false);
-        let missing = session.directory.join(chunk_name(0, 1));
+        let missing = session.directory.join(chunk_name(0, 1, SegmentFormat::Mp4));
         let began = tokio::time::Instant::now();
         assert!(session
             .wait_for(|| missing.exists().then_some(()))
@@ -3660,7 +3782,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_file_arriving_during_the_hold_is_served() {
         let session = session_writing_to(scratch_directory(), true);
-        let path = session.directory.join(chunk_name(0, 1));
+        let path = session.directory.join(chunk_name(0, 1, SegmentFormat::Mp4));
         let written = path.clone();
         tokio::spawn(async move {
             tokio::time::sleep(HOLD_BEFORE_REFUSAL / 2).await;

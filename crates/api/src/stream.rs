@@ -180,7 +180,8 @@ pub struct StartStreamInput {
     #[graphql(default)]
     pub convert_audio: bool,
     /// The video codecs the player decodes, as `MediaStream.codec` names them (`h264`, `hevc`,
-    /// `vp9`, `av1`): video in another is re-encoded. Left out, any the protocol carries is sent
+    /// `vp8`, `vp9`, `av1`): video in another is re-encoded. Over DASH a VP8 copy comes in `WebM`
+    /// segments, every other video in fragmented MP4. Left out, any the protocol carries is sent
     /// as it is, for a player that asks for a copy only of what it decodes.
     pub video_codecs: Option<Vec<String>>,
     /// The player displays HDR (PQ, HLG): a copy of HDR video may reach it as it is. Left

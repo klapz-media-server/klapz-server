@@ -4,8 +4,9 @@
 //! The rules are the reference's, measured with `/decision` for Plex Web. Over HLS or DASH,
 //! H.264 video is copied unless the client caps the bitrate below the file's, and AAC or MP3 audio
 //! is copied unless the client refuses that. Other audio is converted to AAC, and other video is
-//! re-encoded to H.264 — except HEVC, VP9 and AV1 over DASH, copied as H.264 is for a player
-//! that says it decodes them: the reference never sees them there, its DASH being Plex Web's.
+//! re-encoded to H.264 — except HEVC, VP8, VP9 and AV1 over DASH, copied as H.264 is for a
+//! player that says it decodes them: the reference never sees them there, its DASH being Plex
+//! Web's.
 //!
 //! An adaptive stream has several rungs, best first: [`plan_ladder`].
 
@@ -259,55 +260,36 @@ pub struct Limits {
 /// The video codecs a player decodes, so that a copy of them reaches it: H.264 always, every
 /// player of an encode decoding it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CopyCodecs {
-    hevc: bool,
-    vp9: bool,
-    av1: bool,
-}
+pub struct CopyCodecs(u8);
+
+/// The codecs a copy may be of beside H.264, each a bit of [`CopyCodecs`] by its position.
+const OPTIONAL_COPIES: [&str; 4] = ["hevc", "vp8", "vp9", "av1"];
 
 impl CopyCodecs {
     /// Whatever the protocol carries: a player that chooses for itself.
-    pub const ANY: Self = Self {
-        hevc: true,
-        vp9: true,
-        av1: true,
-    };
+    pub const ANY: Self = Self((1 << OPTIONAL_COPIES.len()) - 1);
 
-    pub const H264: Self = Self {
-        hevc: false,
-        vp9: false,
-        av1: false,
-    };
+    pub const H264: Self = Self(0);
 
     /// From codec names as tracks state them; a name it does not know is ignored.
     pub fn named<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
-        names
-            .into_iter()
-            .fold(Self::H264, |codecs, name| match name {
-                "hevc" => Self {
-                    hevc: true,
-                    ..codecs
-                },
-                "vp9" => Self {
-                    vp9: true,
-                    ..codecs
-                },
-                "av1" => Self {
-                    av1: true,
-                    ..codecs
-                },
-                _ => codecs,
-            })
+        Self(
+            names
+                .into_iter()
+                .filter_map(Self::bit)
+                .fold(0, |set, bit| set | bit),
+        )
+    }
+
+    fn bit(codec: &str) -> Option<u8> {
+        OPTIONAL_COPIES
+            .iter()
+            .position(|known| *known == codec)
+            .map(|at| 1 << at)
     }
 
     fn copies(self, codec: &str) -> bool {
-        match codec {
-            "h264" => true,
-            "hevc" => self.hevc,
-            "vp9" => self.vp9,
-            "av1" => self.av1,
-            _ => false,
-        }
+        codec == "h264" || Self::bit(codec).is_some_and(|bit| self.0 & bit != 0)
     }
 }
 
@@ -533,12 +515,13 @@ pub fn plan_ladder(
 }
 
 /// Whether the video goes as it is: HLS's MPEG-TS segments carry only H.264 here, DASH's
-/// fragmented MP4 HEVC, VP9 and AV1 too. A player that cannot decode those asks for encodes
-/// beside the copy, and drops the copy. A picture to tone-map is never copied.
+/// fragmented MP4 HEVC, VP9 and AV1 too, and its `WebM` segments VP8. A player that cannot decode
+/// those asks for encodes beside the copy, and drops the copy. A picture to tone-map is never
+/// copied.
 fn copyable(source: &StreamSource<'_>, protocol: Protocol, limits: Limits) -> bool {
     let carried = match protocol {
         Protocol::Hls => source.video_codec == "h264",
-        Protocol::Dash => matches!(source.video_codec, "h264" | "hevc" | "vp9" | "av1"),
+        Protocol::Dash => matches!(source.video_codec, "h264" | "hevc" | "vp8" | "vp9" | "av1"),
     };
     carried && limits.copy_codecs.copies(source.video_codec) && !limits.tone_map
 }
@@ -810,12 +793,12 @@ mod tests {
     }
 
     #[test]
-    fn copies_hevc_vp9_and_av1_over_dash_alone() {
+    fn copies_hevc_vp8_vp9_and_av1_over_dash_alone() {
         let plex = Limits {
             copy_codecs: CopyCodecs::H264,
             ..Limits::default()
         };
-        for codec in ["hevc", "vp9", "av1"] {
+        for codec in ["hevc", "vp8", "vp9", "av1"] {
             let plan = plan_stream(&source(codec, "aac"), Protocol::Dash, Limits::default());
             assert_eq!(plan.unwrap().video, VideoAction::Copy, "{codec}");
             let plan = plan_stream(&source(codec, "aac"), Protocol::Hls, Limits::default());
@@ -837,7 +820,12 @@ mod tests {
             copy_codecs: CopyCodecs::named(["hevc", "mpeg2video"]),
             ..Limits::default()
         };
-        for (codec, copied) in [("hevc", true), ("vp9", false), ("h264", true)] {
+        for (codec, copied) in [
+            ("hevc", true),
+            ("vp8", false),
+            ("vp9", false),
+            ("h264", true),
+        ] {
             let plan = plan_stream(&source(codec, "aac"), Protocol::Dash, hevc_only).unwrap();
             assert_eq!(plan.video == VideoAction::Copy, copied, "{codec}");
         }
