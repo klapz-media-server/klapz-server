@@ -690,9 +690,11 @@ fn padded_numbers(text: &str) -> String {
     padded
 }
 
-/// The user's state of an item. Folders count what is left to watch beneath them.
-fn user_data(item: &Item, jellyfin_id: &str) -> Value {
+/// The user's state of an item. Folders count what is left to watch beneath them; an item
+/// started and not finished tells how far in it is, which clients draw as a progress bar.
+fn user_data(item: &Item, jellyfin_id: &str, run_time_ticks: Option<i64>) -> Value {
     let state = item.watch_state.clone().unwrap_or_default();
+    let position = time::ticks(state.offset_ms.unwrap_or(0));
     let mut data = Map::new();
     if let Some(stats) = &item.stats {
         let unplayed = stats.episode_count - stats.watched_episode_count;
@@ -707,11 +709,15 @@ fn user_data(item: &Item, jellyfin_id: &str) -> Value {
         };
         data.insert("PlayedPercentage".to_owned(), json!(percentage));
         data.insert("UnplayedItemCount".to_owned(), json!(unplayed));
+    } else if let Some(run_time) = run_time_ticks.filter(|&ticks| ticks > 0 && position > 0) {
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "ticks of a media file's length are far below 2^52"
+        )]
+        let percentage = position as f64 * 100.0 / run_time as f64;
+        data.insert("PlayedPercentage".to_owned(), json!(percentage));
     }
-    data.insert(
-        "PlaybackPositionTicks".to_owned(),
-        json!(time::ticks(state.offset_ms.unwrap_or(0))),
-    );
+    data.insert("PlaybackPositionTicks".to_owned(), json!(position));
     data.insert("PlayCount".to_owned(), json!(state.view_count));
     data.insert("IsFavorite".to_owned(), json!(item.is_favorite));
     if let Some(last) = &state.last_viewed_at {
@@ -827,7 +833,8 @@ pub fn item_dto(item: &Item, shaping: &Shaping<'_>) -> Value {
         put("CriticRating", json!((rating * 10.0).round()));
     }
     let declared = file.filter(|_| playable).and_then(File::declared_ticks);
-    if let Some(ticks) = declared.or_else(|| item.duration_ms.map(time::ticks)) {
+    let run_time_ticks = declared.or_else(|| item.duration_ms.map(time::ticks));
+    if let Some(ticks) = run_time_ticks {
         put("RunTimeTicks", json!(ticks));
     }
     if fields.has("PlayAccess") {
@@ -891,7 +898,7 @@ pub fn item_dto(item: &Item, shaping: &Shaping<'_>) -> Value {
     if fields.has("LocalTrailerCount") {
         put("LocalTrailerCount", json!(0));
     }
-    put("UserData", user_data(item, &jellyfin_id));
+    put("UserData", user_data(item, &jellyfin_id, run_time_ticks));
     if let Some(stats) = &item.stats {
         if fields.has("ChildCount") {
             put(
@@ -1273,6 +1280,11 @@ mod tests {
         );
         let data = &dto["UserData"];
         assert_eq!(data["PlaybackPositionTicks"], 600_000_000);
+        // 60 s into 178.301 s, against the declared run time.
+        let percentage = data["PlayedPercentage"].as_f64().unwrap();
+        let run_time = dto["RunTimeTicks"].as_f64().unwrap();
+        assert!((percentage - 600_000_000.0 * 100.0 / run_time).abs() < 1e-9);
+        assert!(percentage > 33.0 && percentage < 34.0);
         assert_eq!(data["PlayCount"], 1);
         assert_eq!(data["Played"], false);
         assert_eq!(data["IsFavorite"], true);
@@ -1295,6 +1307,7 @@ mod tests {
         );
         assert_eq!(dto["UserData"]["PlaybackPositionTicks"], 0);
         assert!(dto["UserData"].get("LastPlayedDate").is_none());
+        assert!(dto["UserData"].get("PlayedPercentage").is_none());
     }
 
     #[test]
