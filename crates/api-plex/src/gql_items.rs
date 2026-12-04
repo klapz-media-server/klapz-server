@@ -1332,7 +1332,7 @@ impl GqlPart {
 
 #[derive(Debug, Default, Deserialize)]
 pub struct GqlTranslation {
-    /// ISO 639-1.
+    /// As the `Language` enum names it: `FR`.
     pub language: String,
 }
 

@@ -734,7 +734,7 @@ fn canonical_languages(value: &str) -> Option<String> {
         translation::LANGUAGES
             .iter()
             .filter(|language| named.contains(language))
-            .map(|language| language.code)
+            .map(|language| language.code())
             .collect::<Vec<_>>()
             .join(","),
     )

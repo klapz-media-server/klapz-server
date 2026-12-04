@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use klapz_core::chapter::ChapterSource;
 use klapz_core::ids::{MediaId, PartId, RatingKey, SectionId};
+use klapz_core::language::{Language, LanguageTag};
 use klapz_core::metadata;
 use klapz_core::scan::{
     AnalysisProgress, ContentHash, KnownPart, MediaTask, NewItem, NewMedia, NewPart, NewSidecar,
@@ -1213,12 +1214,13 @@ fn chapter_title_rows(item: i64, analysis: &Analysis) -> Vec<item_chapter_title:
         .iter()
         .flat_map(|chapter| {
             let position = i32::try_from(chapter.index).unwrap_or(i32::MAX);
-            let by_language: BTreeMap<String, &str> = chapter
+            let by_language: BTreeMap<LanguageTag, &str> = chapter
                 .titles
                 .iter()
                 .filter_map(|title| {
-                    let language = analysis::language(&title.language)?;
-                    (language != "und").then_some((language, title.title.as_str()))
+                    let language = LanguageTag::parse(&title.language)?;
+                    (language.language() != Language::Und)
+                        .then_some((language, title.title.as_str()))
                 })
                 .collect();
             by_language.into_iter().map(move |(language, title)| {

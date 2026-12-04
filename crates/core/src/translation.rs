@@ -13,79 +13,73 @@
 use std::ops::Range;
 
 use crate::ids::{PartId, StreamId};
-use crate::language::LanguageTag;
+use crate::language::{Language, LanguageTag};
 use crate::metadata::{MediaStream, StreamKind, TrackTraits};
 
-/// A language subtitles may be translated into.
-#[derive(Debug, PartialEq, Eq)]
-pub struct TranslationLanguage {
-    /// ISO 639-1, as an owner names it in the settings and as `Language::code` writes it:
-    /// `fr`.
-    pub code: &'static str,
-    /// In English, as the model is told.
-    pub name: &'static str,
-}
-
-const fn language(code: &'static str, name: &'static str) -> TranslationLanguage {
-    TranslationLanguage { code, name }
-}
-
-/// The languages translation produces. A language's position is part of its tracks' ids, so
-/// this list is only ever appended to.
-pub static LANGUAGES: &[TranslationLanguage] = &[
-    language("en", "English"),
-    language("fr", "French"),
-    language("es", "Spanish"),
-    language("de", "German"),
-    language("it", "Italian"),
-    language("pt", "Portuguese"),
-    language("nl", "Dutch"),
-    language("pl", "Polish"),
-    language("ru", "Russian"),
-    language("uk", "Ukrainian"),
-    language("cs", "Czech"),
-    language("sk", "Slovak"),
-    language("hu", "Hungarian"),
-    language("ro", "Romanian"),
-    language("bg", "Bulgarian"),
-    language("el", "Greek"),
-    language("tr", "Turkish"),
-    language("sv", "Swedish"),
-    language("da", "Danish"),
-    language("no", "Norwegian"),
-    language("fi", "Finnish"),
-    language("et", "Estonian"),
-    language("lv", "Latvian"),
-    language("lt", "Lithuanian"),
-    language("sl", "Slovenian"),
-    language("hr", "Croatian"),
-    language("sr", "Serbian"),
-    language("ca", "Catalan"),
-    language("eu", "Basque"),
-    language("gl", "Galician"),
-    language("ar", "Arabic"),
-    language("he", "Hebrew"),
-    language("fa", "Persian"),
-    language("hi", "Hindi"),
-    language("bn", "Bengali"),
-    language("ta", "Tamil"),
-    language("th", "Thai"),
-    language("vi", "Vietnamese"),
-    language("id", "Indonesian"),
-    language("ms", "Malay"),
-    language("zh", "Chinese"),
-    language("ja", "Japanese"),
-    language("ko", "Korean"),
+/// The languages translation produces, the model told each by its English name. A language's
+/// position is part of its tracks' ids, so this list is only ever appended to.
+pub static LANGUAGES: &[Language] = &[
+    Language::En,
+    Language::Fr,
+    Language::Es,
+    Language::De,
+    Language::It,
+    Language::Pt,
+    Language::Nl,
+    Language::Pl,
+    Language::Ru,
+    Language::Uk,
+    Language::Cs,
+    Language::Sk,
+    Language::Hu,
+    Language::Ro,
+    Language::Bg,
+    Language::El,
+    Language::Tr,
+    Language::Sv,
+    Language::Da,
+    Language::No,
+    Language::Fi,
+    Language::Et,
+    Language::Lv,
+    Language::Lt,
+    Language::Sl,
+    Language::Hr,
+    Language::Sr,
+    Language::Ca,
+    Language::Eu,
+    Language::Gl,
+    Language::Ar,
+    Language::He,
+    Language::Fa,
+    Language::Hi,
+    Language::Bn,
+    Language::Ta,
+    Language::Th,
+    Language::Vi,
+    Language::Id,
+    Language::Ms,
+    Language::Zh,
+    Language::Ja,
+    Language::Ko,
 ];
 
-/// The language an owner names by its ISO 639-1 code.
-pub fn language_of_code(code: &str) -> Option<&'static TranslationLanguage> {
-    LANGUAGES.iter().find(|language| language.code == code)
+/// The language translation produces that an owner names by its code, as the settings take
+/// it: `fr`.
+pub fn language_of_code(code: &str) -> Option<Language> {
+    LANGUAGES
+        .iter()
+        .copied()
+        .find(|language| language.code() == code)
 }
 
-/// The language of a track, whatever its region: a `pt-BR` subtitle is Portuguese.
-fn language_of_track(tag: LanguageTag) -> Option<&'static TranslationLanguage> {
-    language_of_code(tag.language().code())
+/// The language a track is in, whatever its region (a `pt-BR` subtitle is Portuguese): what
+/// the model is told a source is in. None for an undetermined or a multiple one.
+pub fn track_language(stream: &MediaStream) -> Option<Language> {
+    stream
+        .language
+        .map(LanguageTag::language)
+        .filter(|language| language.is_language())
 }
 
 /// The services a translation can be asked of, as the settings name them.
@@ -107,7 +101,7 @@ pub const PROVIDERS: &[&str] = &[
 /// What a translation is asked of, as the owner set it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TranslationConfig {
-    pub languages: Vec<&'static TranslationLanguage>,
+    pub languages: Vec<Language>,
     /// One of [`PROVIDERS`].
     pub provider: String,
     pub model: String,
@@ -131,7 +125,7 @@ impl std::fmt::Debug for TranslationConfig {
 /// What makes a track a translation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Translation {
-    pub language: &'static TranslationLanguage,
+    pub language: Language,
     /// The subtitle translated, a track of the same file.
     pub source: StreamId,
 }
@@ -154,11 +148,11 @@ fn translated_id(file: PartId, slot: usize) -> StreamId {
 }
 
 /// The file and language a translated track's id names; `None` for a stored track's id.
-pub fn translated_track(id: StreamId) -> Option<(PartId, &'static TranslationLanguage)> {
+pub fn translated_track(id: StreamId) -> Option<(PartId, Language)> {
     let offset = id.get().checked_sub(TRANSLATED_IDS)?;
     let file = PartId::new(offset / LANGUAGE_SLOTS);
     let slot = usize::try_from(offset % LANGUAGE_SLOTS).ok()?;
-    LANGUAGES.get(slot).map(|language| (file, language))
+    LANGUAGES.get(slot).map(|language| (file, *language))
 }
 
 /// Codecs whose subtitles are text, extracted as such: teletext's too, decoded from its page.
@@ -203,40 +197,24 @@ pub fn source_track(streams: &[MediaStream]) -> Option<&MediaStream> {
                 .iter()
                 .find(|stream| stream.kind == StreamKind::Audio && stream.is_default)
         })
-        .and_then(|audio| audio.language)
-        .and_then(language_of_track);
-    let in_language = |language: &'static TranslationLanguage| {
-        candidates().find(|stream| {
-            stream
-                .language
-                .and_then(language_of_track)
-                .is_some_and(|own| own == language)
-        })
-    };
+        .and_then(track_language);
+    let in_language =
+        |language: Language| candidates().find(|stream| track_language(stream) == Some(language));
     spoken
         .and_then(in_language)
-        .or_else(|| in_language(&LANGUAGES[0]))
+        .or_else(|| in_language(Language::En))
         .or_else(|| candidates().next())
 }
 
-/// The language a source subtitle is in, when it is one translation knows.
-pub fn source_language(source: &MediaStream) -> Option<&'static TranslationLanguage> {
-    source.language.and_then(language_of_track)
-}
-
 /// A translated track of `source`'s file, as every surface lists it.
-fn translated_stream(
-    source: &MediaStream,
-    slot: usize,
-    language: &'static TranslationLanguage,
-) -> MediaStream {
+fn translated_stream(source: &MediaStream, slot: usize, language: Language) -> MediaStream {
     MediaStream {
         id: translated_id(source.file_id, slot),
         file_id: source.file_id,
         kind: StreamKind::Subtitle,
         position: TRANSLATED_POSITIONS + i32::try_from(slot).unwrap_or(i32::MAX - 1),
         codec: Some("srt".to_owned()),
-        language: LanguageTag::parse(language.code),
+        language: Some(language.into()),
         channels: None,
         bitrate: None,
         is_default: false,
@@ -264,7 +242,7 @@ fn translated_stream(
 /// already in.
 pub fn with_translations(
     mut streams: Vec<MediaStream>,
-    languages: &[&'static TranslationLanguage],
+    languages: &[Language],
 ) -> Vec<MediaStream> {
     if languages.is_empty() {
         return streams;
@@ -285,12 +263,12 @@ pub fn with_translations(
         let Some(source) = source_track(&own) else {
             continue;
         };
-        let from = source_language(source);
-        for language in languages {
-            if from == Some(*language) {
+        let from = track_language(source);
+        for &language in languages {
+            if from == Some(language) {
                 continue;
             }
-            let Some(slot) = LANGUAGES.iter().position(|known| known == *language) else {
+            let Some(slot) = LANGUAGES.iter().position(|&known| known == language) else {
                 continue;
             };
             translated.push(translated_stream(source, slot, language));
@@ -495,8 +473,8 @@ pub fn batches(cues: &[Cue]) -> Vec<Range<usize>> {
 /// One batch of lines to translate.
 #[derive(Debug, Clone)]
 pub struct BatchRequest<'a> {
-    pub from: Option<&'static TranslationLanguage>,
-    pub to: &'static TranslationLanguage,
+    pub from: Option<Language>,
+    pub to: Language,
     /// Each cue's text, markup kept.
     pub lines: &'a [String],
     /// The work the subtitle belongs to, `Title (2010)`: names and register follow it.
@@ -567,7 +545,7 @@ pub async fn config(
     if value(&settings::TRANSLATION_ENABLED) != "true" {
         return Ok(None);
     }
-    let languages: Vec<&'static TranslationLanguage> = value(&settings::TRANSLATION_LANGUAGES)
+    let languages: Vec<Language> = value(&settings::TRANSLATION_LANGUAGES)
         .split(',')
         .filter_map(language_of_code)
         .collect();
@@ -625,29 +603,40 @@ mod tests {
 
     #[test]
     fn a_translated_id_names_its_file_and_language_back() {
-        let french = language_of_code("fr").unwrap();
-        let slot = LANGUAGES.iter().position(|known| known == french).unwrap();
+        let slot = LANGUAGES
+            .iter()
+            .position(|&known| known == Language::Fr)
+            .unwrap();
         let id = translated_id(PartId::new(123_456), slot);
         assert!(id.get() < 1 << 53);
-        assert_eq!(translated_track(id), Some((PartId::new(123_456), french)));
+        assert_eq!(
+            translated_track(id),
+            Some((PartId::new(123_456), Language::Fr))
+        );
         assert_eq!(translated_track(StreamId::new(42)), None);
     }
 
     #[test]
     fn a_track_names_its_language_in_any_code_and_region() {
-        let of = |text| language_of_track(LanguageTag::parse(text).unwrap());
-        assert_eq!(of("fre").unwrap().code, "fr");
-        assert_eq!(of("fra").unwrap().code, "fr");
-        assert_eq!(of("pt-BR").unwrap().code, "pt");
-        assert!(of("und").is_none());
-        for known in LANGUAGES {
-            assert_eq!(
-                crate::language::Language::from_code(known.code)
-                    .map(crate::language::Language::code),
-                Some(known.code),
-                "{} is not a language's own code",
-                known.code
-            );
+        let of = |text| track_language(&stream(1, StreamKind::Subtitle, "subrip", text));
+        assert_eq!(of("fre"), Some(Language::Fr));
+        assert_eq!(of("fra"), Some(Language::Fr));
+        assert_eq!(of("pt-BR"), Some(Language::Pt));
+        assert_eq!(
+            of("isl"),
+            Some(Language::Is),
+            "one translation does not produce"
+        );
+        assert_eq!(of("und"), None);
+        assert_eq!(of("mul"), None);
+    }
+
+    #[test]
+    fn an_owner_names_a_language_translation_produces_by_its_code() {
+        assert_eq!(language_of_code("fr"), Some(Language::Fr));
+        assert_eq!(language_of_code("bn"), Some(Language::Bn));
+        for refused in ["fra", "FR", "is", "und", ""] {
+            assert_eq!(language_of_code(refused), None, "{refused}");
         }
     }
 
@@ -671,6 +660,18 @@ mod tests {
     }
 
     #[test]
+    fn the_works_language_need_not_be_one_translation_produces() {
+        let mut audio = stream(1, StreamKind::Audio, "aac", "isl");
+        audio.traits.original = true;
+        let english = stream(2, StreamKind::Subtitle, "subrip", "eng");
+        let icelandic = stream(3, StreamKind::Subtitle, "subrip", "ice");
+        let all = [audio, english, icelandic];
+        let source = source_track(&all).unwrap();
+        assert_eq!(source.id, StreamId::new(3));
+        assert_eq!(track_language(source), Some(Language::Is));
+    }
+
+    #[test]
     fn a_sidecar_is_a_source_by_its_format() {
         let mut sidecar = stream(0, StreamKind::Subtitle, "", "eng");
         sidecar.codec = None;
@@ -685,10 +686,7 @@ mod tests {
     #[test]
     fn each_language_but_the_sources_gets_a_track_after_the_files_own() {
         let english = stream(4, StreamKind::Subtitle, "subrip", "eng");
-        let languages = [
-            language_of_code("fr").unwrap(),
-            language_of_code("en").unwrap(),
-        ];
+        let languages = [Language::Fr, Language::En];
         let tracks = with_translations(vec![english], &languages);
         assert_eq!(tracks.len(), 2);
         let french = &tracks[1];
@@ -801,10 +799,7 @@ mod tests {
         assert_eq!(
             config().await.unwrap(),
             Some(TranslationConfig {
-                languages: vec![
-                    language_of_code("fr").unwrap(),
-                    language_of_code("es").unwrap()
-                ],
+                languages: vec![Language::Fr, Language::Es],
                 provider: "openai".to_owned(),
                 model: "gpt-4o-mini".to_owned(),
                 api_key: "sk-123".to_owned(),

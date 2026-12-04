@@ -38,8 +38,9 @@ pub enum ServerSettingKind {
     /// An address clients can be sent to: `http` or `https`, a host, perhaps a port, nothing
     /// after; in lower case. Empty for none.
     Address,
-    /// ISO 639-1 codes of languages subtitles are translated into, among `choices`, separated
-    /// by commas: `fr,es`, each once, in the order `choices` lists them. Empty for none.
+    /// Languages subtitles are translated into, among `choices`, separated by commas: `fr,es`,
+    /// each once, in the order `choices` lists them. Each is a `Language` by its code, as
+    /// `Locale.tag` writes it. Empty for none.
     Languages,
     /// Free text on one line, `maxLength` characters at most. Empty for none.
     Text,
@@ -117,7 +118,7 @@ impl ServerSettingObject {
             SettingKind::Languages => Some(
                 klapz_core::translation::LANGUAGES
                     .iter()
-                    .map(|language| language.code)
+                    .map(|language| language.code())
                     .collect(),
             ),
             _ => None,

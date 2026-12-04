@@ -5,6 +5,7 @@
 //! limits to objects. The answer is read tolerantly, because models wrap it in code fences, prose or
 //! their reasoning however firmly they are told not to.
 
+use klapz_core::language::Language;
 use klapz_core::translation::{BatchRequest, TranslationError};
 
 /// Kept low: a translation has one right answer more than it has styles.
@@ -21,10 +22,8 @@ pub(crate) fn max_tokens(lines: &[String]) -> u32 {
 }
 
 pub(crate) fn system_prompt(batch: &BatchRequest<'_>) -> String {
-    let from = batch
-        .from
-        .map_or("the source language", |language| language.name);
-    let to = batch.to.name;
+    let from = batch.from.map_or("the source language", Language::name);
+    let to = batch.to.name();
     let count = batch.lines.len();
     let work = batch
         .work

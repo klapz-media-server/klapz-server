@@ -568,10 +568,9 @@ A chapter's name in one language.
 """
 type ChapterTitle {
 	"""
-	The language, as a track's: two letters where it has them (`fr`), else the tag the file
-	writes (`de-1901`, `pt-BR`).
+	The language, as a track's, with the region the file names: `fr`, `pt-BR`.
 	"""
-	language: String!
+	language: Locale!
 	"""
 	The name in that language.
 	"""
@@ -11828,8 +11827,9 @@ enum ServerSettingKind {
 	"""
 	ADDRESS
 	"""
-	ISO 639-1 codes of languages subtitles are translated into, among `choices`, separated
-	by commas: `fr,es`, each once, in the order `choices` lists them. Empty for none.
+	Languages subtitles are translated into, among `choices`, separated by commas: `fr,es`,
+	each once, in the order `choices` lists them. Each is a `Language` by its code, as
+	`Locale.tag` writes it. Empty for none.
 	"""
 	LANGUAGES
 	"""
@@ -13327,13 +13327,9 @@ enum SubtitleFormatType {
 
 type SubtitleTranslation {
 	"""
-	The language it is translated into, ISO 639-1: `fr`.
+	The language it is translated into, which the track's own `language` names.
 	"""
-	language: String!
-	"""
-	The language's name in English: `French`.
-	"""
-	languageName: String!
+	language: Language!
 	"""
 	The subtitle of the same file it is translated from.
 	"""

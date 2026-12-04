@@ -1201,7 +1201,7 @@ fn apple_chapter_document(chapters: &[StreamChapter]) -> serde_json::Value {
                     .titles
                     .iter()
                     .map(|title| {
-                        serde_json::json!({ "language": title.language, "title": title.title })
+                        serde_json::json!({ "language": title.language.to_string(), "title": title.title })
                     })
                     .collect();
             } else if let Some(title) = &chapter.title {
@@ -2296,20 +2296,20 @@ mod tests {
         );
         // A title per language the file names it in, its language with it.
         let title = |language: &str, title: &str| klapz_core::chapter::ChapterTitle {
-            language: language.to_owned(),
+            language: klapz_core::language::LanguageTag::parse(language).unwrap(),
             title: title.to_owned(),
         };
         let named = [StreamChapter {
             start_ms: 0,
             end_ms: 10_000,
             title: Some("Teil 1".to_owned()),
-            titles: vec![title("de", "Teil 1"), title("fr", "Partie 1")],
+            titles: vec![title("de", "Teil 1"), title("fr-CA", "Partie 1")],
         }];
         assert_eq!(
             apple_chapter_document(&named)[0]["titles"],
             serde_json::json!([
                 { "language": "de", "title": "Teil 1" },
-                { "language": "fr", "title": "Partie 1" },
+                { "language": "fr-CA", "title": "Partie 1" },
             ])
         );
     }

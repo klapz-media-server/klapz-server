@@ -1620,14 +1620,14 @@
           "fields": [
             {
               "name": "language",
-              "description": "The language, as a track's: two letters where it has them (`fr`), else the tag the file\nwrites (`de-1901`, `pt-BR`).",
+              "description": "The language, as a track's, with the region the file names: `fr`, `pt-BR`.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
                 "name": null,
                 "ofType": {
-                  "kind": "SCALAR",
-                  "name": "String",
+                  "kind": "OBJECT",
+                  "name": "Locale",
                   "ofType": null
                 }
               },
@@ -30706,7 +30706,7 @@
             },
             {
               "name": "LANGUAGES",
-              "description": "ISO 639-1 codes of languages subtitles are translated into, among `choices`, separated\nby commas: `fr,es`, each once, in the order `choices` lists them. Empty for none.",
+              "description": "Languages subtitles are translated into, among `choices`, separated by commas: `fr,es`,\neach once, in the order `choices` lists them. Each is a `Language` by its code, as\n`Locale.tag` writes it. Empty for none.",
               "isDeprecated": false,
               "deprecationReason": null
             },
@@ -34748,30 +34748,14 @@
           "fields": [
             {
               "name": "language",
-              "description": "The language it is translated into, ISO 639-1: `fr`.",
+              "description": "The language it is translated into, which the track's own `language` names.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
                 "name": null,
                 "ofType": {
-                  "kind": "SCALAR",
-                  "name": "String",
-                  "ofType": null
-                }
-              },
-              "isDeprecated": false,
-              "deprecationReason": null
-            },
-            {
-              "name": "languageName",
-              "description": "The language's name in English: `French`.",
-              "args": [],
-              "type": {
-                "kind": "NON_NULL",
-                "name": null,
-                "ofType": {
-                  "kind": "SCALAR",
-                  "name": "String",
+                  "kind": "ENUM",
+                  "name": "Language",
                   "ofType": null
                 }
               },

@@ -5,12 +5,11 @@
 //! at addresses of its own, opened by a secret of its own rather than by the caller's token: a
 //! player hands those addresses to components that never see the account.
 
-use crate::language::LanguageTag;
+use crate::language::{Language, LanguageTag};
 use crate::marker::Marker;
 use crate::metadata::MediaStream;
 use crate::playback::{PlaybackOutput, StreamDecision};
 use crate::sidecar::{SidecarError, SidecarSource};
-use crate::translation::TranslationLanguage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamProtocol {
@@ -57,8 +56,8 @@ pub struct TranslationOrder {
     /// The source as the name of what is kept tells it: its track's index (`4`, `4-p888` for a
     /// teletext page), or `sidecar-` and a digest of its path.
     pub source_key: String,
-    pub from: Option<&'static TranslationLanguage>,
-    pub to: &'static TranslationLanguage,
+    pub from: Option<Language>,
+    pub to: Language,
     /// The work, `Title (2010)`, for the model to keep its names and register.
     pub work: Option<String>,
 }

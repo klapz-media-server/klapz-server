@@ -6001,7 +6001,7 @@ fn chapters_app() -> axum::Router {
         title: title.map(str::to_owned),
         // Another language's title, which Plex's one `tag` never shows.
         titles: vec![klapz_core::chapter::ChapterTitle {
-            language: "de".to_owned(),
+            language: klapz_core::language::Language::De.into(),
             title: "Kapitel".to_owned(),
         }],
         image_version: (item == 51_797).then(|| MediaId::new(109_578)),
