@@ -87,7 +87,11 @@ first file's id.
   recursion, played, resumable, years as a range, genres, a title word); the others the reference
   honors (`PersonIds`, `NameStartsWith`, `Is4K`, ratings…) answer `501`, because answering
   without them would hand the client the whole library as the result. One sort key: the first,
-  ties broken by title. A page holds at most 500 items. Music, photos and box sets are held
+  ties broken by title; `IsFolder` is skipped over kinds that are all folders or all not.
+  `DateLastContentAdded` is a series' episodes (ascending by its first, where the reference
+  takes its latest) or another item's own addition, and refused over both at once;
+  `ParentIndexNumber`, `IndexNumber` and `AiredEpisodeOrder` order episodes alone. Keys the
+  official API has no order for (`PlayCount`, `OfficialRating`…) answer `501`. A page holds at most 500 items. Music, photos and box sets are held
   nowhere: asked for alone, they list nothing.
 - **Dates** are written as .NET writes them (`2018-06-06T00:00:00.0000000Z`). A release date is its
   day's midnight UTC; the reference stores the local midnight of its own time zone, so its dates

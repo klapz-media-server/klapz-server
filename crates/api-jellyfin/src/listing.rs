@@ -195,7 +195,7 @@ impl Listing {
         if let Some(term) = query.get("searchTerm") {
             filter.insert("titleWordPrefix".to_owned(), json!(term));
         }
-        let (order, direction) = order(query)?;
+        let (order, direction) = order(query, &kinds)?;
         Ok(Self {
             filter,
             order,
@@ -241,26 +241,47 @@ fn kinds(query: &Query) -> Vec<&'static str> {
     kinds
 }
 
-/// The official API's order for the first of the client's sort keys. Later keys break ties
-/// the reference breaks; ours breaks them by title, which is what clients send second.
-fn order(query: &Query) -> Result<(Option<&'static str>, Option<&'static str>), JellyfinError> {
-    let Some(key) = query
+/// The official API's order for the first of the client's sort keys that orders anything.
+/// Later keys break ties the reference breaks; ours breaks them by title, which is what clients
+/// send second.
+fn order(
+    query: &Query,
+    kinds: &[&'static str],
+) -> Result<(Option<&'static str>, Option<&'static str>), JellyfinError> {
+    let keys: Vec<String> = query
         .list("sortBy")
-        .first()
+        .iter()
         .map(|key| key.to_ascii_lowercase())
+        .collect();
+    let is_folder = |kind: &&str| matches!(*kind, "SHOW" | "SEASON");
+    // `IsFolder` leads Jellyfin Web's folder views: over kinds that are all folders or all
+    // not, it orders nothing, and the next key decides.
+    let one_folderness = kinds.iter().all(is_folder) || !kinds.iter().any(is_folder);
+    let Some(key) = keys
+        .iter()
+        .find(|key| !(key.as_str() == "isfolder" && one_folderness))
     else {
         return Ok((None, None));
     };
+    let only = |kind: &str| kinds == [kind];
     let order = match key.as_str() {
         "sortname" | "name" | "seriessortname" => "TITLE",
         "productionyear" | "premieredate" => "RELEASED_ON",
         "datecreated" => "ADDED_AT",
+        // A series' content is its episodes; anything else's, itself.
+        "datelastcontentadded" if only("SHOW") => "EPISODE_ADDED_AT",
+        "datelastcontentadded" if !kinds.contains(&"SHOW") => "ADDED_AT",
         "communityrating" => "AUDIENCE_RATING",
         "criticrating" => "RATING",
         "runtime" => "DURATION",
         "dateplayed" => "LAST_VIEWED_AT",
+        // Episodes by season then number; seasons alone have no such order here.
+        "parentindexnumber" | "indexnumber" | "airedepisodeorder" if only("EPISODE") => "SERIES",
         "random" => "RANDOM",
-        _ => return Err(JellyfinError::NotImplemented("a sort order")),
+        _ => {
+            tracing::debug!(key, "refused a Jellyfin sort key");
+            return Err(JellyfinError::NotImplemented("a sort order"));
+        }
     };
     let direction = match query
         .list("sortOrder")
@@ -362,8 +383,50 @@ mod tests {
             Err(JellyfinError::NotImplemented(_))
         ));
         assert!(matches!(
+            listing("SortBy=PlayCount"),
+            Err(JellyfinError::NotImplemented(_))
+        ));
+        assert!(matches!(
             listing("SortBy=SortName&SortOrder=Sideways"),
             Err(JellyfinError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn sort_keys_that_depend_on_the_kinds_listed() {
+        let order = |raw: &str| listing(raw).map(|parsed| parsed.order);
+        assert_eq!(
+            order("IncludeItemTypes=Series&SortBy=DateLastContentAdded,SortName").unwrap(),
+            Some("EPISODE_ADDED_AT")
+        );
+        assert_eq!(
+            order("IncludeItemTypes=Movie&SortBy=DateLastContentAdded").unwrap(),
+            Some("ADDED_AT")
+        );
+        assert!(matches!(
+            order("SortBy=DateLastContentAdded"),
+            Err(JellyfinError::NotImplemented(_))
+        ));
+        assert_eq!(
+            order("IncludeItemTypes=Episode&SortBy=ParentIndexNumber,IndexNumber,SortName")
+                .unwrap(),
+            Some("SERIES")
+        );
+        assert!(matches!(
+            order("IncludeItemTypes=Season&SortBy=IndexNumber"),
+            Err(JellyfinError::NotImplemented(_))
+        ));
+        assert_eq!(
+            order("IncludeItemTypes=Movie&SortBy=IsFolder,SortName").unwrap(),
+            Some("TITLE")
+        );
+        assert_eq!(
+            order("IncludeItemTypes=Series&SortBy=IsFolder").unwrap(),
+            None
+        );
+        assert!(matches!(
+            order("SortBy=IsFolder,SortName"),
+            Err(JellyfinError::NotImplemented(_))
         ));
     }
 
