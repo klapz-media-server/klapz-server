@@ -134,6 +134,8 @@ pub struct StreamRequest {
     pub h264: H264Tuning,
     /// Every rung that encodes brings HDR to SDR this way. The ladder copies nothing then.
     pub tone_map: Option<ToneMap>,
+    /// The Dolby Vision profile a copy over DASH keeps, for a player that decodes it.
+    pub dolby_vision_profile: Option<u8>,
 }
 
 /// How a subtitle reaches the player.
@@ -1221,6 +1223,18 @@ fn video_arguments(
     args
 }
 
+/// What keeps Dolby Vision in a copy's MP4 segments: the muxer writes its configuration box only
+/// when told the box is unofficial, and only for profile 5 under the sample entry that says its
+/// video is Dolby Vision alone. Other profiles keep HEVC's entry, which a player without Dolby
+/// Vision still decodes.
+fn dolby_vision_copy(profile: u8) -> Vec<String> {
+    let mut args = strings(&["-strict", "unofficial"]);
+    if profile == 5 {
+        args.extend(strings(&["-tag:0", "dvh1"]));
+    }
+    args
+}
+
 /// `native_encoder`: the reference converts audio beside copied video with Media Foundation's
 /// encoder and beside an encode with ffmpeg's own; rungs a player moves between must all use
 /// the same, and use ffmpeg's.
@@ -1293,6 +1307,13 @@ fn stream_arguments(
         request.h264,
         request.tone_map.as_ref(),
     ));
+    if let (Some(profile), VideoAction::Copy, Protocol::Dash) = (
+        request.dolby_vision_profile,
+        run.plan.video,
+        request.protocol,
+    ) {
+        args.extend(dolby_vision_copy(profile));
+    }
     args.extend(audio_arguments(&request.audio, run.plan, burn, client));
     if request.protocol == Protocol::Dash
         && run.plan.audio == AudioAction::Copy
@@ -2682,6 +2703,7 @@ mod tests {
             text_subtitles: Vec::new(),
             h264: H264Tuning::default(),
             tone_map: None,
+            dolby_vision_profile: None,
         }
     }
 
@@ -2767,6 +2789,32 @@ mod tests {
         assert!(filter(Protocol::Dash, AudioAction::Copy));
         assert!(!filter(Protocol::Hls, AudioAction::Copy));
         assert!(!filter(Protocol::Dash, AudioAction::ConvertToAac));
+    }
+
+    #[test]
+    fn a_dolby_vision_copy_over_dash_keeps_its_configuration() {
+        let options = |profile, protocol| {
+            let mut asked = request(AudioAction::ConvertToAac);
+            asked.protocol = protocol;
+            asked.video = track(0, "hevc", "en");
+            asked.dolby_vision_profile = profile;
+            let args = arguments(&asked, 1, None);
+            let value = |name: &str| {
+                let at = args.iter().position(|arg| arg == name)?;
+                Some(args[at + 1].clone())
+            };
+            (value("-strict"), value("-tag:0"))
+        };
+        assert_eq!(
+            options(Some(8), Protocol::Dash),
+            (Some("unofficial".to_owned()), None)
+        );
+        assert_eq!(
+            options(Some(5), Protocol::Dash),
+            (Some("unofficial".to_owned()), Some("dvh1".to_owned()))
+        );
+        assert_eq!(options(None, Protocol::Dash), (None, None));
+        assert_eq!(options(Some(8), Protocol::Hls), (None, None));
     }
 
     #[test]

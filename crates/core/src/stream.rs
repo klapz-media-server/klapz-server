@@ -139,6 +139,27 @@ impl DynamicRange {
     }
 }
 
+/// A video's Dolby Vision, as its configuration record states it: what a copy carries to a
+/// player that decodes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DolbyVisionSignal {
+    pub profile: u8,
+    pub level: u8,
+}
+
+impl DolbyVisionSignal {
+    /// From the video track's analysis. `None` without Dolby Vision, and for a profile or level
+    /// no record can hold.
+    #[must_use]
+    pub fn of(video: &MediaStream) -> Option<Self> {
+        let dolby_vision = video.video.as_deref()?.dolby_vision.as_ref()?;
+        Some(Self {
+            profile: u8::try_from(dolby_vision.profile).ok()?,
+            level: u8::try_from(dolby_vision.level).ok()?,
+        })
+    }
+}
+
 /// A file and the measurements of the version it belongs to.
 #[derive(Debug, Clone)]
 pub struct StreamSource {
@@ -153,6 +174,7 @@ pub struct StreamSource {
     pub frame_rate: Option<f64>,
     pub duration_ms: Option<i64>,
     pub dynamic_range: DynamicRange,
+    pub dolby_vision: Option<DolbyVisionSignal>,
     /// Its content's hash, as the scan stored it: what is extracted from the file is kept
     /// under it.
     pub content_hash: Option<String>,
@@ -276,6 +298,9 @@ pub struct StreamLimits {
     /// The player displays HDR: a copy of HDR video reaches it as it is. Encodes are tone-mapped
     /// to SDR all the same, being H.264 8-bit.
     pub hdr: bool,
+    /// The Dolby Vision profiles the player decodes: a copy of video in one of them keeps its
+    /// Dolby Vision. Empty, Dolby Vision is sent as the codec of its base layer.
+    pub dolby_vision_profiles: Vec<u8>,
 }
 
 /// A chapter a conversion's manifest signals, on the media's timeline, which every segment of
@@ -314,6 +339,27 @@ pub struct StreamOrder {
     /// When the player asked for it. Two starts of one playback can reach the engine in either
     /// order, so the later one asked for is the one kept, not the later one to arrive.
     pub asked_at: std::time::Instant,
+}
+
+impl StreamOrder {
+    /// The source's Dolby Vision, when the player decodes its profile and the stream is DASH (an
+    /// HLS copy is H.264 alone): a copy of the video keeps it.
+    #[must_use]
+    pub fn kept_dolby_vision(&self) -> Option<DolbyVisionSignal> {
+        if self.delivery != Delivery::Converted(StreamProtocol::Dash) {
+            return None;
+        }
+        self.source
+            .dolby_vision
+            .filter(|signal| self.limits.dolby_vision_profiles.contains(&signal.profile))
+    }
+
+    /// The player shows the source's HDR as it is: it said it displays HDR, or it decodes the
+    /// source's Dolby Vision, profile 5's included, which has no HDR10 to fall back on.
+    #[must_use]
+    pub fn displays_hdr(&self) -> bool {
+        self.limits.hdr || self.kept_dolby_vision().is_some()
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -8,9 +8,9 @@ use async_graphql::{ComplexObject, Context, Enum, InputObject, Result, SimpleObj
 use klapz_core::lifecycle::{FallbackError, StartError};
 use klapz_core::playback::{NewPlaybackSession, PlaybackOutput, StreamDecision};
 use klapz_core::stream::{
-    Delivery, DynamicRange, FallbackRefusal, StartedStream, StreamChapter, StreamError,
-    StreamLimits, StreamOrder, StreamProtocol, StreamQuality, StreamSource, StreamTrack,
-    SubtitleFormat, SubtitleOutput,
+    Delivery, DolbyVisionSignal, DynamicRange, FallbackRefusal, StartedStream, StreamChapter,
+    StreamError, StreamLimits, StreamOrder, StreamProtocol, StreamQuality, StreamSource,
+    StreamTrack, SubtitleFormat, SubtitleOutput,
 };
 use klapz_core::tracks::selected_tracks;
 use klapz_core::{now_epoch, MediaStream, PartId, RatingKey, StreamKind};
@@ -190,6 +190,10 @@ pub struct StartStreamInput {
     /// (`transcoder.tone_mapping.enabled`).
     #[graphql(default)]
     pub hdr: bool,
+    /// The Dolby Vision profiles the player decodes (`5`, `8`): a copy of Dolby Vision video in
+    /// one of them keeps it, announced as `dvh1` over DASH, whether or not `hdr` is set. Left out,
+    /// a copy is announced as the codec of its base layer.
+    pub dolby_vision_profiles: Option<Vec<i32>>,
     /// How the quality follows the link.
     #[graphql(default_with = "StreamQualityType::Fixed")]
     pub quality: StreamQualityType,
@@ -229,6 +233,12 @@ impl StartStreamInput {
             quality: self.quality.into(),
             video_codecs: self.video_codecs.clone(),
             hdr: self.hdr,
+            dolby_vision_profiles: self
+                .dolby_vision_profiles
+                .iter()
+                .flatten()
+                .filter_map(|&profile| u8::try_from(profile).ok())
+                .collect(),
         }
     }
 
@@ -644,6 +654,7 @@ async fn prepare(
                 frame_rate: version.frame_rate,
                 duration_ms: version.duration_ms.or(file.duration_ms),
                 dynamic_range: DynamicRange::of(video),
+                dolby_vision: DolbyVisionSignal::of(video),
                 content_hash: file.content_hash.clone(),
                 video: StreamTrack::of(video),
                 audio: StreamTrack::of(audio),

@@ -48,6 +48,12 @@ paths:
 - **A copy's DASH codecs and type are the transcoder's** (read from the manifest it writes).
   Written empty, the copy is left out beside encodes (players drop a representation they cannot
   name) and logged; HEVC from Matroska needs klapz-ffmpeg's hvcC codec string.
+- **Dolby Vision is kept only for a player that names its profile** (`dolbyVisionProfiles`,
+  over DASH): the copy is muxed with `-strict unofficial` (else no `dvcC`/`dvvC` box), profile 5
+  under the `dvh1` sample entry (else the box is refused), others under HEVC's. ffmpeg cannot
+  name it, so the server announces `dvh1.PP.LL` from the analysis instead of the transcoder's
+  codecs. Such a player counts as displaying HDR (`StreamOrder::displays_hdr`). Without it,
+  nothing changes: no box, the base layer's codecs.
 - **Copied VP8 goes in WebM segments** (`-dash_segment_type auto`, files `.webm`, served
   `video/webm`) beside MP4 encodes and audio: no browser reads VP8 from MP4, and ffmpeg cannot
   write it there. Needs klapz-ffmpeg's two WebM fixes: a delayed header written before a flush
