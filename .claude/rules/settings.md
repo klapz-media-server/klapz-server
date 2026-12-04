@@ -11,10 +11,10 @@ paths:
 
 - Every setting is declared in `settings::DEFINITIONS`: key, kind (`Choice`, bounded `Integer`,
   bounded `Decimal` without exponent or `+`, each perhaps `optional` — empty for none,
-  `Boolean`, `Address`, `Languages` — ISO 639-1 codes `core::translation` knows, each once in its
-  table's order, `Text` on one line with a length, `Secret`), default, description, and
-  `advanced` (tuning most owners never need). A test holds keys to the grammar and defaults to
-  their kind.
+  `Boolean`, `Address`, `Languages` — codes of the `Language`s `core::translation` produces,
+  each once in its list's order, `Text` on one line with a length, `Secret`), default,
+  description, and `advanced` (tuning most owners never need). A test holds keys to the
+  grammar and defaults to their kind.
 - Key grammar: dotted lower-case words, at least two, each `[a-z][a-z0-9_]*`, ≤ 96 chars, the
   machinery first (`transcoder.h264.preset`); `general.*` is the server's as a whole
   (`general.public_url`).

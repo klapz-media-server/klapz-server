@@ -270,12 +270,16 @@ async fn a_scanned_chapter_keeps_its_title_in_every_language_its_file_names_it()
     let stored: Vec<_> = chapters[0]
         .titles
         .iter()
-        .map(|title| (title.language.as_str(), title.title.as_str()))
+        .map(|title| (title.language.to_string(), title.title.as_str()))
         .collect();
     // Stored as a track's language is, one row per language, the last spelling read standing.
     assert_eq!(
         stored,
-        [("de", "Teil 1"), ("en-GB", "Part 1"), ("fr", "Partie 1")]
+        [
+            ("de".to_owned(), "Teil 1"),
+            ("en-GB".to_owned(), "Part 1"),
+            ("fr".to_owned(), "Partie 1")
+        ]
     );
     assert!(chapters[1].titles.is_empty());
     let refetched = metadata.chapter(chapters[0].id).await.unwrap().unwrap();
@@ -292,9 +296,9 @@ async fn a_scanned_chapter_keeps_its_title_in_every_language_its_file_names_it()
     let stored: Vec<_> = chapters[0]
         .titles
         .iter()
-        .map(|title| (title.language.as_str(), title.title.as_str()))
+        .map(|title| (title.language.to_string(), title.title.as_str()))
         .collect();
-    assert_eq!(stored, [("en", "Part One")]);
+    assert_eq!(stored, [("en".to_owned(), "Part One")]);
 
     // They go with their item.
     scan.remove_parts(&[part]).await.unwrap();

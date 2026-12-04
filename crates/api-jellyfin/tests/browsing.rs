@@ -243,7 +243,7 @@ async fn an_episode_is_listed_by_season_number_too() {
 async fn a_chapter_titled_in_several_languages_keeps_one_name() {
     use klapz_core::chapter::{Chapter, ChapterTitle, StatedChapter};
     let title = |language: &str, title: &str| ChapterTitle {
-        language: language.to_owned(),
+        language: klapz_core::language::LanguageTag::parse(language).unwrap(),
         title: title.to_owned(),
     };
     // As a scan stores a Matroska chapter with a display in French and one in German, the
