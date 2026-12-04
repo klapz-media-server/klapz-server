@@ -52,6 +52,8 @@ pub struct Track {
 pub enum AudioAction {
     Copy,
     ConvertToAac,
+    /// The file has no audio track; the output carries none.
+    Omit,
 }
 
 /// How hard x264 works on a picture: x264's own presets, fastest first.
@@ -206,12 +208,15 @@ pub struct StreamPlan {
 }
 
 impl StreamPlan {
-    /// The bitrate of converted audio: a quality limit lowers it.
+    /// The bitrate of converted audio: a quality limit lowers it. Zero when there is none.
     #[must_use]
     pub const fn audio_kbps(&self) -> u32 {
-        match self.video {
-            VideoAction::Copy => AUDIO_BITRATE_KBPS,
-            VideoAction::Encode(encode) => encode.audio_kbps,
+        match self.audio {
+            AudioAction::Omit => 0,
+            AudioAction::Copy | AudioAction::ConvertToAac => match self.video {
+                VideoAction::Copy => AUDIO_BITRATE_KBPS,
+                VideoAction::Encode(encode) => encode.audio_kbps,
+            },
         }
     }
 }
@@ -220,7 +225,8 @@ impl StreamPlan {
 #[derive(Debug, Clone, Copy)]
 pub struct StreamSource<'a> {
     pub video_codec: &'a str,
-    pub audio_codec: &'a str,
+    /// Absent when the file has no audio track.
+    pub audio_codec: Option<&'a str>,
     pub width: Option<i32>,
     pub height: Option<i32>,
     pub bits_per_second: Option<i32>,
@@ -504,13 +510,16 @@ pub fn plan_ladder(
         Adaptation::Client => client_rungs(source, limits, copyable)?,
     };
     let top = videos[0];
-    let audio = if matches!(source.audio_codec, "aac" | "mp3")
-        && !limits.convert_audio
-        && top == VideoAction::Copy
-    {
-        AudioAction::Copy
-    } else {
-        AudioAction::ConvertToAac
+    let audio = match source.audio_codec {
+        None => AudioAction::Omit,
+        Some(codec)
+            if matches!(codec, "aac" | "mp3")
+                && !limits.convert_audio
+                && top == VideoAction::Copy =>
+        {
+            AudioAction::Copy
+        }
+        Some(_) => AudioAction::ConvertToAac,
     };
     let audio_kbps = StreamPlan { video: top, audio }.audio_kbps();
     let rungs = videos
@@ -711,7 +720,7 @@ mod tests {
     fn source<'a>(video_codec: &'a str, audio_codec: &'a str) -> StreamSource<'a> {
         StreamSource {
             video_codec,
-            audio_codec,
+            audio_codec: Some(audio_codec),
             width: Some(1920),
             height: Some(1040),
             bits_per_second: Some(9_834_000),
@@ -791,6 +800,30 @@ mod tests {
                 .audio,
             AudioAction::ConvertToAac
         );
+    }
+
+    #[test]
+    fn a_file_without_audio_omits_it() {
+        let silent = StreamSource {
+            audio_codec: None,
+            ..source("h264", "aac")
+        };
+        let plan = plan_stream(&silent, Protocol::Dash, Limits::default()).unwrap();
+        assert_eq!(plan.audio, AudioAction::Omit);
+        assert_eq!(plan.audio_kbps(), 0);
+        assert_eq!(plan.video, VideoAction::Copy);
+        let encode = encode_of(
+            plan_stream(
+                &StreamSource {
+                    video_codec: "hevc",
+                    ..silent
+                },
+                Protocol::Hls,
+                Limits::default(),
+            )
+            .unwrap(),
+        );
+        assert_eq!(encode.audio_kbps, 0);
     }
 
     #[test]

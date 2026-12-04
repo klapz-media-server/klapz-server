@@ -159,7 +159,8 @@ pub struct StartStreamInput {
     /// How a conversion is cut up.
     #[graphql(default_with = "StreamProtocolType::Dash")]
     pub protocol: StreamProtocolType,
-    /// The audio track, as returned in `MediaStream.id`. Left out, the caller's choice.
+    /// The audio track, as returned in `MediaStream.id`. Left out, the caller's choice — or
+    /// none when the file has no audio, which streams the video alone.
     pub audio_track: Option<ID>,
     /// The subtitle, as returned in `MediaStream.id`. Left out, the caller's choice.
     pub subtitle_track: Option<ID>,
@@ -598,12 +599,13 @@ async fn prepare(
     else {
         return refused("file", StreamErrorCode::TrackNotFound);
     };
+    // A named track that is not on the file is refused; a file with no audio streams without.
     let audio = match &input.audio_track {
-        Some(id) => named_track(&streams, id, StreamKind::Audio),
+        Some(id) => match named_track(&streams, id, StreamKind::Audio) {
+            Some(track) => Some(track),
+            None => return refused("audioTrack", StreamErrorCode::TrackNotFound),
+        },
         None => chosen(StreamKind::Audio, selected.audio),
-    };
-    let Some(audio) = audio else {
-        return refused("audioTrack", StreamErrorCode::TrackNotFound);
     };
     let subtitle = match &input.subtitle_track {
         Some(id) => match named_track(&streams, id, StreamKind::Subtitle) {
@@ -645,7 +647,7 @@ async fn prepare(
                 dynamic_range: DynamicRange::of(video),
                 content_hash: file.content_hash.clone(),
                 video: StreamTrack::of(video),
-                audio: StreamTrack::of(audio),
+                audio: audio.map(StreamTrack::of),
                 subtitles: embedded_subtitles(&streams).map(engine_track).collect(),
             },
             delivery: input.delivery(),

@@ -12801,7 +12801,8 @@ input StartStreamInput {
 	"""
 	protocol: StreamProtocolType! = DASH
 	"""
-	The audio track, as returned in `MediaStream.id`. Left out, the caller's choice.
+	The audio track, as returned in `MediaStream.id`. Left out, the caller's choice — or
+	none when the file has no audio, which streams the video alone.
 	"""
 	audioTrack: ID
 	"""

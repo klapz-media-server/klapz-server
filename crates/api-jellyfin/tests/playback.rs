@@ -222,7 +222,7 @@ async fn the_transcoding_address_starts_an_hls_conversion() {
         Delivery::Converted(klapz_core::stream::StreamProtocol::Hls)
     );
     assert_eq!(started[0].position_ms, 60_000);
-    assert_eq!(started[0].source.audio.codec, "opus");
+    assert_eq!(started[0].source.audio.as_ref().unwrap().codec, "opus");
     // Stored under the caller's name for it, as every client-chosen key is.
     let session = info["PlaySessionId"].as_str().unwrap();
     assert!(started[0]
@@ -416,7 +416,7 @@ async fn an_audio_track_named_by_its_index_is_the_one_played() {
         )
         .await;
     let started = harness.streams.started.lock().unwrap();
-    assert_eq!(started[0].source.audio.position, 1);
+    assert_eq!(started[0].source.audio.as_ref().unwrap().position, 1);
     // The track the index names, the film's only audio.
     let _ = DOODLEBUG_AUDIO;
 }

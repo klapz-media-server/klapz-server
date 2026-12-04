@@ -112,7 +112,8 @@ struct Conversion {
     ladder: Ladder,
     /// One per rendition, best first.
     pictures: Vec<Picture>,
-    audio_bandwidth: i64,
+    /// Absent when the output carries no audio.
+    audio_bandwidth: Option<i64>,
     duration_ms: i64,
     frame_rate: Option<f64>,
     subtitle: Option<TextSubtitle>,
@@ -632,7 +633,7 @@ impl Streams {
         let ladder = plan_ladder(
             &StreamSource {
                 video_codec: &measured.video.codec,
-                audio_codec: &measured.audio.codec,
+                audio_codec: measured.audio.as_ref().map(|audio| audio.codec.as_str()),
                 width: measured.width,
                 height: measured.height,
                 bits_per_second: measured.bitrate,
@@ -660,7 +661,7 @@ impl Streams {
                 source,
                 source_hash: measured.content_hash.clone(),
                 video: track(&measured.video),
-                audio: track(&measured.audio),
+                audio: measured.audio.as_ref().map(track),
                 ladder: ladder.clone(),
                 offset,
                 protocol,
@@ -677,10 +678,7 @@ impl Streams {
             .map_err(stream_error)?;
 
         let picture = Picture::of(measured, &top);
-        let audio_bandwidth = match top.audio {
-            AudioAction::ConvertToAac => i64::from(top.audio_kbps()) * 1000,
-            AudioAction::Copy => i64::from(measured.audio.bitrate.unwrap_or(0)),
-        };
+        let audio_bandwidth = audio_bandwidth_of(&top, measured.audio.as_ref());
         let conversion = Arc::new(Conversion {
             protocol,
             ladder,
@@ -710,19 +708,29 @@ impl Streams {
                 VideoAction::Encode(_) => StreamDecision::Transcode,
             },
             audio: match top.audio {
-                AudioAction::Copy => StreamDecision::Copy,
+                AudioAction::Copy | AudioAction::Omit => StreamDecision::Copy,
                 AudioAction::ConvertToAac => StreamDecision::Transcode,
             },
             subtitle: order.subtitle.as_ref().map(SubtitleOutput::decision),
             subtitle_files: conversion.subtitle_files(&id, &token),
             output: PlaybackOutput {
                 video_bitrate: narrow(picture.video_bandwidth),
-                audio_bitrate: narrow(audio_bandwidth),
+                audio_bitrate: audio_bandwidth.and_then(narrow),
                 width: narrow(picture.width),
                 height: narrow(picture.height),
             },
             replaced,
         })
+    }
+}
+
+fn audio_bandwidth_of(plan: &StreamPlan, audio: Option<&StreamTrack>) -> Option<i64> {
+    match plan.audio {
+        AudioAction::ConvertToAac => Some(i64::from(plan.audio_kbps()) * 1000),
+        AudioAction::Copy => Some(i64::from(
+            audio.and_then(|audio| audio.bitrate).unwrap_or(0),
+        )),
+        AudioAction::Omit => None,
     }
 }
 
@@ -737,7 +745,7 @@ impl StreamEngine for Streams {
             Delivery::Original => {
                 let output = PlaybackOutput {
                     video_bitrate: order.source.bitrate,
-                    audio_bitrate: order.source.audio.bitrate,
+                    audio_bitrate: order.source.audio.as_ref().and_then(|audio| audio.bitrate),
                     width: order.source.width,
                     height: order.source.height,
                 };
@@ -1129,8 +1137,8 @@ async fn master_playlist(
 fn master_variants(conversion: &Conversion, address: &Address<'_>) -> String {
     let Address { base, query } = address;
     let audio_bits = match conversion.ladder.top().audio {
-        AudioAction::Copy => 0,
-        AudioAction::ConvertToAac => conversion.audio_bandwidth,
+        AudioAction::Copy | AudioAction::Omit => 0,
+        AudioAction::ConvertToAac => conversion.audio_bandwidth.unwrap_or(0),
     };
     let frame_rate = conversion
         .frame_rate
@@ -1392,7 +1400,8 @@ struct DashManifest<'a> {
     segment_seconds: u32,
     /// The video representations, best first.
     pictures: &'a [Picture],
-    audio_bandwidth: i64,
+    /// Absent when the output carries no audio.
+    audio_bandwidth: Option<i64>,
     audio_copied: bool,
     /// The manifest the process wrote, which alone states a copy's codecs.
     written: &'a str,
@@ -1441,17 +1450,6 @@ fn dash_manifest(manifest: &DashManifest<'_>) -> String {
             "the transcoder named no codecs for the copied video"
         );
     }
-    let audio_codecs =
-        representation_attribute(manifest.written, 1, "codecs").unwrap_or("mp4a.40.2");
-    let sampling =
-        representation_attribute(manifest.written, 1, "audioSamplingRate").unwrap_or("48000");
-    let channels = manifest
-        .written
-        .find("audio_channel_configuration")
-        .map(|at| &manifest.written[at..])
-        .and_then(|rest| rest.split("value=\"").nth(1))
-        .and_then(|rest| rest.split('"').next())
-        .unwrap_or("2");
     let mut videos = String::new();
     for (rendition, picture) in manifest.pictures.iter().enumerate() {
         let codecs = match (picture.copied, copied_codecs) {
@@ -1472,6 +1470,7 @@ fn dash_manifest(manifest: &DashManifest<'_>) -> String {
             delivery(picture.copied),
         );
     }
+    let audio = audio_adaptation(manifest, &template);
     format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
          <MPD xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n\
@@ -1492,26 +1491,45 @@ fn dash_manifest(manifest: &DashManifest<'_>) -> String {
          \t\t\t{template}\n\
          {videos}\
          \t\t</AdaptationSet>\n\
-         \t\t<AdaptationSet segmentAlignment=\"true\">\n\
-         \t\t\t{template}\n\
-         \t\t\t<Representation id=\"audio\" mimeType=\"audio/mp4\" codecs=\"{audio_codecs}\" \
-         bandwidth=\"{audio}\" audioSamplingRate=\"{sampling}\" klapz:delivery=\"{audio_delivery}\">\n\
-         \t\t\t\t<AudioChannelConfiguration \
-         schemeIdUri=\"urn:mpeg:dash:23003:3:audio_channel_configuration:2011\" \
-         value=\"{channels}\"/>\n\
-         \t\t\t</Representation>\n\
-         \t\t</AdaptationSet>\n\
+         {audio}\
          {subtitles}\
          \t</Period>\n\
          </MPD>\n",
         longest = manifest.segment_seconds * 2,
-        audio = manifest.audio_bandwidth,
-        audio_delivery = delivery(manifest.audio_copied),
         chapters = scte35_chapters(manifest.chapters),
         subtitles = manifest.subtitle.map_or_else(String::new, |subtitle| {
             subtitle_adaptation(subtitle, manifest.address)
         }),
         events = dash_events(manifest.markers),
+    )
+}
+
+fn audio_adaptation(manifest: &DashManifest<'_>, template: &str) -> String {
+    let Some(bandwidth) = manifest.audio_bandwidth else {
+        return String::new();
+    };
+    let audio_codecs =
+        representation_attribute(manifest.written, 1, "codecs").unwrap_or("mp4a.40.2");
+    let sampling =
+        representation_attribute(manifest.written, 1, "audioSamplingRate").unwrap_or("48000");
+    let channels = manifest
+        .written
+        .find("audio_channel_configuration")
+        .map(|at| &manifest.written[at..])
+        .and_then(|rest| rest.split("value=\"").nth(1))
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or("2");
+    format!(
+        "\t\t<AdaptationSet segmentAlignment=\"true\">\n\
+         \t\t\t{template}\n\
+         \t\t\t<Representation id=\"audio\" mimeType=\"audio/mp4\" codecs=\"{audio_codecs}\" \
+         bandwidth=\"{bandwidth}\" audioSamplingRate=\"{sampling}\" klapz:delivery=\"{audio_delivery}\">\n\
+         \t\t\t\t<AudioChannelConfiguration \
+         schemeIdUri=\"urn:mpeg:dash:23003:3:audio_channel_configuration:2011\" \
+         value=\"{channels}\"/>\n\
+         \t\t\t</Representation>\n\
+         \t\t</AdaptationSet>\n",
+        audio_delivery = delivery(manifest.audio_copied),
     )
 }
 
@@ -1973,7 +1991,7 @@ mod tests {
             duration_ms: 7_200_000,
             segment_seconds: 5,
             pictures: &[COPIED],
-            audio_bandwidth: 256_000,
+            audio_bandwidth: Some(256_000),
             audio_copied: false,
             written: WRITTEN,
             subtitle: None,
@@ -1997,6 +2015,26 @@ mod tests {
     }
 
     #[test]
+    fn a_file_without_audio_has_no_audio_adaptation_set() {
+        let text = dash_manifest(&DashManifest {
+            address: &address(),
+            duration_ms: 7_200_000,
+            segment_seconds: 5,
+            pictures: &[COPIED],
+            audio_bandwidth: None,
+            audio_copied: false,
+            written: r#"<Representation id="0" mimeType="video/mp4" codecs="hvc1.2.4.L153.B0" bandwidth="10000000" width="3840">"#,
+            subtitle: None,
+            markers: &[],
+            chapters: &[],
+        });
+        assert_eq!(text.matches("<AdaptationSet").count(), 1);
+        assert!(!text.contains("mimeType=\"audio/mp4\""));
+        assert!(!text.contains("id=\"audio\""));
+        assert!(!text.contains("mp4a"));
+    }
+
+    #[test]
     fn a_player_choosing_its_quality_gets_a_representation_per_rung() {
         let encoded = Picture {
             video_bandwidth: 3_419_000,
@@ -2009,7 +2047,7 @@ mod tests {
             duration_ms: 7_200_000,
             segment_seconds: 5,
             pictures: &[COPIED, encoded],
-            audio_bandwidth: 256_000,
+            audio_bandwidth: Some(256_000),
             audio_copied: true,
             written: WRITTEN,
             subtitle: None,
@@ -2047,7 +2085,7 @@ mod tests {
                 duration_ms: 1_552_544,
                 segment_seconds: 5,
                 pictures,
-                audio_bandwidth: 256_000,
+                audio_bandwidth: Some(256_000),
                 audio_copied: false,
                 written: UNNAMED,
                 subtitle: None,
@@ -2078,7 +2116,7 @@ mod tests {
             duration_ms: 7_200_000,
             segment_seconds: 5,
             pictures: &[COPIED],
-            audio_bandwidth: 256_000,
+            audio_bandwidth: Some(256_000),
             audio_copied: true,
             written: WRITTEN,
             subtitle: Some(&subtitle),
@@ -2133,7 +2171,7 @@ mod tests {
                 ],
             },
             pictures: vec![COPIED, encoded],
-            audio_bandwidth: 256_000,
+            audio_bandwidth: Some(256_000),
             duration_ms: 0,
             frame_rate: Some(25.0),
             subtitle: None,
@@ -2197,6 +2235,17 @@ mod tests {
         let one = master_variants(&conversion_of(Adaptation::Server), &address());
         assert_eq!(one.matches("#EXT-X-STREAM-INF").count(), 1);
         assert!(!one.contains("INDEPENDENT"));
+    }
+
+    #[test]
+    fn a_master_playlist_without_audio_names_no_audio_codec() {
+        let mut conversion = conversion_of(Adaptation::Fixed);
+        conversion.audio_bandwidth = None;
+        conversion.ladder.rungs[0].audio = AudioAction::Omit;
+        let text = master_variants(&conversion, &address());
+        assert!(!text.contains("CODECS"));
+        assert!(!text.contains("mp4a"));
+        assert!(text.contains("BANDWIDTH=4273000"));
     }
 
     fn chapters() -> Vec<StreamChapter> {
@@ -2272,7 +2321,7 @@ mod tests {
             duration_ms: 7_200_000,
             segment_seconds: 5,
             pictures: &[COPIED],
-            audio_bandwidth: 256_000,
+            audio_bandwidth: Some(256_000),
             audio_copied: true,
             written: WRITTEN,
             subtitle: None,
@@ -2415,7 +2464,7 @@ mod tests {
             duration_ms: 2_467_160,
             segment_seconds: 5,
             pictures: &[COPIED],
-            audio_bandwidth: 256_000,
+            audio_bandwidth: Some(256_000),
             audio_copied: true,
             written: WRITTEN,
             subtitle: None,
@@ -2442,7 +2491,7 @@ mod tests {
             duration_ms: 2_467_160,
             segment_seconds: 5,
             pictures: &[COPIED],
-            audio_bandwidth: 256_000,
+            audio_bandwidth: Some(256_000),
             audio_copied: true,
             written: WRITTEN,
             subtitle: None,
@@ -2532,7 +2581,7 @@ mod tests {
                 dynamic_range: DynamicRange::Sdr,
                 content_hash: None,
                 video: track("h264"),
-                audio: track("aac"),
+                audio: Some(track("aac")),
                 subtitles: Vec::new(),
             },
             delivery: Delivery::Original,

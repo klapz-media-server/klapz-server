@@ -157,7 +157,8 @@ pub struct StreamSource {
     /// under it.
     pub content_hash: Option<String>,
     pub video: StreamTrack,
-    pub audio: StreamTrack,
+    /// Absent when the file has no audio track: the stream is video only.
+    pub audio: Option<StreamTrack>,
     /// The subtitle tracks inside the file, sidecars aside, and its translations: the engine
     /// may prepare those it delivers beside the stream before the player asks, since it changes
     /// track by starting anew.

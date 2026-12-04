@@ -116,7 +116,8 @@ pub struct StreamRequest {
     /// Its content's hash, which its extracted subtitles are kept under.
     pub source_hash: Option<String>,
     pub video: Track,
-    pub audio: Track,
+    /// Absent when the file has no audio track.
+    pub audio: Option<Track>,
     /// The stream starts on its top rung.
     pub ladder: Ladder,
     /// Where to start, in seconds.
@@ -968,8 +969,10 @@ fn input_arguments(request: &StreamRequest, run: &RunPlan<'_>) -> Vec<String> {
         args.extend(strings(&[&format!("-codec:{}", video.index), decoder]));
     }
     if plan.audio == AudioAction::ConvertToAac {
-        if let Some(decoder) = audio_decoder(&audio.codec) {
-            args.extend(strings(&[&format!("-codec:{}", audio.index), decoder]));
+        if let Some(audio) = audio {
+            if let Some(decoder) = audio_decoder(&audio.codec) {
+                args.extend(strings(&[&format!("-codec:{}", audio.index), decoder]));
+            }
         }
     }
     // The reference always states it for copied DASH, otherwise only when there is one.
@@ -1169,15 +1172,39 @@ fn video_arguments(
     args
 }
 
+fn audio_status(
+    plan: &StreamPlan,
+    audio: Option<&Track>,
+) -> (&'static str, String, Option<u32>, Option<u32>) {
+    match plan.audio {
+        AudioAction::Copy => (
+            "copy",
+            audio.map_or_else(String::new, |audio| audio.codec.clone()),
+            None,
+            None,
+        ),
+        AudioAction::ConvertToAac => (
+            "transcode",
+            "aac".to_owned(),
+            Some(2),
+            Some(plan.audio_kbps()),
+        ),
+        AudioAction::Omit => ("none", String::new(), None, None),
+    }
+}
+
 /// `native_encoder`: the reference converts audio beside copied video with Media Foundation's
 /// encoder and beside an encode with ffmpeg's own; rungs a player moves between must all use
-/// the same, and use ffmpeg's.
+/// the same, and use ffmpeg's. Empty when the file has no audio.
 fn audio_arguments(
-    audio: &Track,
+    audio: Option<&Track>,
     plan: &StreamPlan,
     burn: Option<Burn<'_>>,
     native_encoder: bool,
 ) -> Vec<String> {
+    let Some(audio) = audio.filter(|_| plan.audio != AudioAction::Omit) else {
+        return Vec::new();
+    };
     let converts = plan.audio == AudioAction::ConvertToAac;
     let encodes = plan.video != VideoAction::Copy;
     let mut args = if converts {
@@ -1241,10 +1268,18 @@ fn stream_arguments(
         request.h264,
         request.tone_map.as_ref(),
     ));
-    args.extend(audio_arguments(&request.audio, run.plan, burn, client));
+    args.extend(audio_arguments(
+        request.audio.as_ref(),
+        run.plan,
+        burn,
+        client,
+    ));
     if request.protocol == Protocol::Dash
         && run.plan.audio == AudioAction::Copy
-        && request.audio.codec == "aac"
+        && request
+            .audio
+            .as_ref()
+            .is_some_and(|audio| audio.codec == "aac")
     {
         // AAC from MPEG-TS comes as ADTS, and the dash muxer does not insert this filter
         // itself: the init segment then lacks the AudioSpecificConfig and browsers refuse it
@@ -1993,15 +2028,8 @@ impl Transcoder {
             VideoAction::Copy => ("copy", request.video.codec.clone(), None),
             VideoAction::Encode(encode) => ("transcode", "h264".to_owned(), Some(encode)),
         };
-        let (audio_decision, audio_codec, audio_channels, audio_kbps) = match plan.audio {
-            AudioAction::Copy => ("copy", request.audio.codec.clone(), None, None),
-            AudioAction::ConvertToAac => (
-                "transcode",
-                "aac".to_owned(),
-                Some(2),
-                Some(plan.audio_kbps()),
-            ),
-        };
+        let (audio_decision, audio_codec, audio_channels, audio_kbps) =
+            audio_status(plan, request.audio.as_ref());
         let (ended, frontier, started) = session.with_progress(|progress| {
             let run = progress.current();
             let frontier = run.map_or(0.0, |run| {
@@ -2054,7 +2082,10 @@ impl Transcoder {
             protocol,
             container,
             source_video_codec: request.video.codec.clone(),
-            source_audio_codec: request.audio.codec.clone(),
+            source_audio_codec: request
+                .audio
+                .as_ref()
+                .map_or_else(String::new, |audio| audio.codec.clone()),
             video_decision,
             audio_decision,
             video_codec,
@@ -2607,7 +2638,7 @@ mod tests {
             source: PathBuf::from("x"),
             source_hash: None,
             video: track(0, "h264", "en"),
-            audio: track(1, "dca", "fr"),
+            audio: Some(track(1, "dca", "fr")),
             ladder: fixed(StreamPlan {
                 video: VideoAction::Copy,
                 audio,
@@ -2668,6 +2699,19 @@ mod tests {
         assert_eq!(joined, CAPTURED);
     }
 
+    #[test]
+    fn a_file_without_audio_maps_only_the_video() {
+        let mut asked = request(AudioAction::Omit);
+        asked.audio = None;
+        asked.protocol = Protocol::Dash;
+        let joined = arguments(&asked, 0, None).join(" ");
+        assert!(joined.contains("-map 0:0"));
+        assert!(!joined.contains("-map 0:1"), "{joined}");
+        assert!(!joined.contains("aresample"), "{joined}");
+        assert!(!joined.contains("-codec:1"), "{joined}");
+        assert!(!joined.contains("aac"), "{joined}");
+    }
+
     /// From the reference's log, for Plex Web in Chrome: H.264 at 0, E-AC-3 at 2.
     const CAPTURED_DASH: &str = "-codec:0 h264 -codec:2 eac3_mf -ss 0 -noaccurate_seek \
 -analyzeduration 20000000 -probesize 20000000 -i CB/source -start_at_zero -copyts -fps_mode cfr -y \
@@ -2684,7 +2728,7 @@ mod tests {
     fn writes_the_references_dash_command_line() {
         let mut asked = request(AudioAction::ConvertToAac);
         asked.protocol = Protocol::Dash;
-        asked.audio = track(2, "eac3", "fr");
+        asked.audio = Some(track(2, "eac3", "fr"));
         let joined = arguments(&asked, 1, None)
             .join(" ")
             .replace("[0:2] aresample", "[0:2]_aresample");
@@ -2696,7 +2740,7 @@ mod tests {
         let filter = |protocol, audio| {
             let mut asked = request(audio);
             asked.protocol = protocol;
-            asked.audio = track(2, "aac", "fr");
+            asked.audio = Some(track(2, "aac", "fr"));
             let args = arguments(&asked, 1, None);
             args.windows(2)
                 .any(|pair| pair[0] == "-bsf:1" && pair[1] == "aac_adtstoasc")
@@ -2747,7 +2791,7 @@ mod tests {
     ) -> StreamRequest {
         let mut asked = request(AudioAction::ConvertToAac);
         asked.protocol = Protocol::Dash;
-        asked.audio = track(1, "eac3", "fr");
+        asked.audio = Some(track(1, "eac3", "fr"));
         asked.offset = Some(0.0);
         asked.ladder = fixed(StreamPlan {
             video: VideoAction::Encode(encode(width, height, video_kbps, audio_kbps, crf)),
@@ -2762,7 +2806,7 @@ mod tests {
     fn burned(scale: f64) -> StreamRequest {
         let mut asked = encoded(1920, 1080, 20_000, 256, 16);
         asked.video = track(5, "h264", "en");
-        asked.audio = track(0, "eac3", "fr");
+        asked.audio = Some(track(0, "eac3", "fr"));
         asked.offset = None;
         asked.subtitle = Some(SubtitleDelivery::Burn {
             track: track(3, "srt", "fr"),
@@ -3079,7 +3123,7 @@ mod tests {
     fn follows_the_tracks_where_the_file_puts_them() {
         let mut asked = request(AudioAction::Copy);
         asked.video.index = 5;
-        asked.audio.index = 0;
+        asked.audio.as_mut().unwrap().index = 0;
         let joined = arguments(&asked, 1, None).join(" ");
         assert!(joined.starts_with("-codec:5 h264"));
         assert!(joined.contains("-map 0:5 "));
@@ -3108,7 +3152,7 @@ mod tests {
     fn leaves_the_transcoder_to_pick_a_decoder_it_has_no_name_for() {
         let mut asked = encoded(1920, 1080, 20_000, 256, 16);
         asked.video = track(0, "encv", "en");
-        asked.audio = track(1, "pcm", "fr");
+        asked.audio = Some(track(1, "pcm", "fr"));
         let joined = arguments(&asked, 1, None).join(" ");
         assert!(!joined.contains("-codec:0 encv"), "{joined}");
         assert!(!joined.contains("-codec:1 pcm"), "{joined}");

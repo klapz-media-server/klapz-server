@@ -45,6 +45,9 @@ paths:
   refused meanwhile.
 - A chunk whose process ended is refused after 5 s (not at once, so players don't spin); a
   running process keeps 20 s; an unknown or stopped session is `404` at once.
+- **A file with no audio streams video only**: direct play, remux and transcode, DASH and HLS;
+  no audio AdaptationSet, no audio in HLS `CODECS`, no ffmpeg audio map. A named audio track
+  that is not on the file is still `TRACK_NOT_FOUND`.
 - **A copy's DASH codecs are the transcoder's** (read from the manifest it writes). Written
   empty, the copy is left out beside encodes (players drop a representation they cannot name)
   and logged; HEVC from Matroska needs klapz-ffmpeg's hvcC codec string.

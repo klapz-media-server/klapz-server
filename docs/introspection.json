@@ -33451,7 +33451,7 @@
             },
             {
               "name": "audioTrack",
-              "description": "The audio track, as returned in `MediaStream.id`. Left out, the caller's choice.",
+              "description": "The audio track, as returned in `MediaStream.id`. Left out, the caller's choice — or\nnone when the file has no audio, which streams the video alone.",
               "type": {
                 "kind": "SCALAR",
                 "name": "ID",

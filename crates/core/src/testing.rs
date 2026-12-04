@@ -3276,7 +3276,7 @@ impl crate::stream::StreamEngine for StubStreams {
             subtitle_files: Vec::new(),
             output: crate::playback::PlaybackOutput {
                 video_bitrate: order.source.bitrate,
-                audio_bitrate: order.source.audio.bitrate,
+                audio_bitrate: order.source.audio.as_ref().and_then(|audio| audio.bitrate),
                 width: order.source.width,
                 height: order.source.height,
             },

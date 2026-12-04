@@ -392,7 +392,7 @@ mod tests {
                 dynamic_range: crate::stream::DynamicRange::Sdr,
                 content_hash: None,
                 video: track.clone(),
-                audio: track,
+                audio: Some(track),
                 subtitles: Vec::new(),
             },
             delivery: Delivery::Original,

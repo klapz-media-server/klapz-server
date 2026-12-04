@@ -261,7 +261,8 @@ struct Selection<'a> {
     version: &'a GqlVersion,
     part: &'a GqlPart,
     video: &'a GqlStream,
-    audio: &'a GqlStream,
+    /// Absent when the file has no audio track.
+    audio: Option<&'a GqlStream>,
     /// The subtitle the caller plays the file with, if any.
     subtitle: Option<&'a GqlStream>,
     /// How that subtitle reaches the player of a conversion, as the client asked.
@@ -293,13 +294,15 @@ impl<'a> Selection<'a> {
         let (selected_audio, selected_subtitle) = part.selected();
         let video = of_kind("VIDEO").next().ok_or(ApiError::BadRequest)?;
         // A request naming its audio wins over the caller's choice, which the official API
-        // applied, default included.
+        // applied, default included. A file with no audio streams without.
         let audio = params
             .audio_stream_id
             .or(selected_audio)
             .and_then(|id| of_kind("AUDIO").find(|stream| stream.database_id() == id))
-            .or_else(|| of_kind("AUDIO").next())
-            .ok_or(ApiError::BadRequest)?;
+            .or_else(|| of_kind("AUDIO").next());
+        if params.audio_stream_id.is_some() && audio.is_none() {
+            return Err(ApiError::BadRequest);
+        }
         let subtitle = selected_subtitle
             .and_then(|id| of_kind("SUBTITLE").find(|stream| stream.database_id() == id));
         Ok(Self {
@@ -321,7 +324,7 @@ impl<'a> Selection<'a> {
     fn plan(&self, params: &PlaybackParams, protocol: Protocol) -> Result<StreamPlan, ApiError> {
         let source = StreamSource {
             video_codec: self.video.codec.as_deref().unwrap_or_default(),
-            audio_codec: self.audio.codec.as_deref().unwrap_or_default(),
+            audio_codec: self.audio.and_then(|audio| audio.codec.as_deref()),
             width: self.version.width,
             height: self.version.height,
             bits_per_second: self.version.bitrate,
@@ -569,11 +572,13 @@ fn mark_part(part: &mut Json, selection: &Selection<'_>, action: Option<Conversi
         return;
     };
     let video = json!(selection.video.database_id());
-    let audio = json!(selection.audio.database_id());
+    let audio = selection.audio.map(|stream| json!(stream.database_id()));
     let subtitle = selection.subtitle.map(|stream| json!(stream.database_id()));
 
     streams.retain(|stream| {
-        stream["id"] == video || stream["id"] == audio || Some(&stream["id"]) == subtitle.as_ref()
+        stream["id"] == video
+            || Some(&stream["id"]) == audio.as_ref()
+            || Some(&stream["id"]) == subtitle.as_ref()
     });
     for stream in streams {
         let id = stream["id"].clone();
@@ -582,7 +587,7 @@ fn mark_part(part: &mut Json, selection: &Selection<'_>, action: Option<Conversi
         };
         let is_subtitle = Some(&id) == subtitle.as_ref();
         // The lookup marks the caller's tracks, which a request naming its audio overrides.
-        if id == audio || is_subtitle {
+        if Some(&id) == audio.as_ref() || is_subtitle {
             fields.insert("selected".into(), json!(true));
         } else {
             fields.shift_remove("selected");
@@ -608,7 +613,7 @@ fn mark_part(part: &mut Json, selection: &Selection<'_>, action: Option<Conversi
             fields.insert("location".into(), json!("sidecar-subs"));
         } else {
             let mut converted = false;
-            if id == audio && plan.audio == AudioAction::ConvertToAac {
+            if Some(&id) == audio.as_ref() && plan.audio == AudioAction::ConvertToAac {
                 mark_converted_audio(fields, &plan);
                 converted = true;
             }
@@ -696,7 +701,7 @@ async fn start_stream(
             Protocol::Hls => "HLS",
             Protocol::Dash => "DASH",
         },
-        "audioTrack": selection.audio.id,
+        "audioTrack": selection.audio.map(|audio| &audio.id),
         "subtitleTrack": selection.subtitle.map(|subtitle| &subtitle.id),
         "subtitles": subtitles,
         // Plex Web draws ASS, and nothing else, with its own renderer.

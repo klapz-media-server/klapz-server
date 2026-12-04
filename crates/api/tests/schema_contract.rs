@@ -1517,6 +1517,23 @@ fn streamable(engine: Arc<klapz_core::testing::StubStreams>) -> ApiSchema {
     )
 }
 
+/// The same file with its audio track removed.
+fn silent_streamable(engine: Arc<klapz_core::testing::StubStreams>) -> ApiSchema {
+    use klapz_core::StreamKind;
+    let (mut version, file, mut tracks) = soul_media();
+    version.audio_codec = None;
+    version.audio_channels = None;
+    tracks.retain(|track| track.kind != StreamKind::Audio);
+    serving(
+        engine,
+        InMemoryMetadata::new(vec![item(577_986, 4, ItemKind::Movie, "Soul", None)]).with_media(
+            vec![version],
+            vec![file],
+            tracks,
+        ),
+    )
+}
+
 fn serving(engine: Arc<klapz_core::testing::StubStreams>, metadata: InMemoryMetadata) -> ApiSchema {
     serving_with(engine, metadata, Arc::default())
 }
@@ -2021,7 +2038,7 @@ async fn starting_a_stream_hands_out_its_address_and_records_its_session() {
     // Stored under the caller's own name, as every session is.
     assert_eq!(order.key, "u1000~k1");
     assert_eq!(order.source.roots, vec!["/films".to_owned()]);
-    assert_eq!(order.source.audio.position, 1);
+    assert_eq!(order.source.audio.as_ref().unwrap().position, 1);
     assert_eq!(order.limits.max_video_bitrate, Some(20_000_000));
     assert_eq!(order.position_ms, 60_000);
     assert!(matches!(
@@ -2234,6 +2251,40 @@ async fn a_stream_of_a_file_nobody_can_see_is_refused_as_a_user_error() {
     .await;
     assert_eq!(wrong_track["userErrors"][0]["code"], "TRACK_NOT_FOUND");
     assert!(engine.started.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_file_without_audio_streams_video_only() {
+    let engine = Arc::new(klapz_core::testing::StubStreams::default());
+    let schema = silent_streamable(Arc::clone(&engine));
+    let started = start(
+        &schema,
+        serde_json::json!({
+            "file": GlobalId::encode("MediaFile", 910),
+            "protocol": "DASH",
+            "quality": "CLIENT_ADAPTIVE",
+            "directPlay": false,
+            "convertAudio": false,
+        }),
+    )
+    .await;
+    assert_eq!(started["userErrors"], serde_json::json!([]));
+    assert_eq!(started["stream"]["delivery"], "DIRECT_STREAM");
+    {
+        let orders = engine.started.lock().unwrap();
+        assert_eq!(orders.len(), 1);
+        assert!(orders[0].source.audio.is_none());
+    }
+
+    let missing = start(
+        &schema,
+        serde_json::json!({
+            "file": GlobalId::encode("MediaFile", 910),
+            "audioTrack": GlobalId::encode("MediaStream", 921),
+        }),
+    )
+    .await;
+    assert_eq!(missing["userErrors"][0]["code"], "TRACK_NOT_FOUND");
 }
 
 #[tokio::test]

@@ -2,8 +2,9 @@
 //!
 //! A viewer may choose either, per file, and what it did not choose is chosen for it. The
 //! automatic rule is the reference's as far as measured: the file's default audio track, else
-//! its first; and the forced subtitle in that audio's language, which the reference selected
-//! with no choice made — French forced subtitles under French audio.
+//! its first — or none when the file has no audio; and the forced subtitle in that audio's
+//! language, which the reference selected with no choice made — French forced subtitles under
+//! French audio.
 
 use crate::ids::StreamId;
 use crate::language::LanguageTag;
@@ -174,5 +175,13 @@ mod tests {
         };
         // 73 is audio, not a subtitle: the automatic choice stands for both.
         assert_eq!(picked(stale), (Some(73), Some(75)));
+    }
+
+    #[test]
+    fn a_file_without_audio_selects_none() {
+        let silent = vec![stream(1, StreamKind::Video, "en", true, false)];
+        let selected = selected_tracks(&silent, TrackChoice::default());
+        assert_eq!(selected.audio, None);
+        assert_eq!(selected.subtitle, None);
     }
 }
