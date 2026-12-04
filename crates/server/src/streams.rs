@@ -708,6 +708,7 @@ impl Streams {
                 VideoAction::Encode(_) => StreamDecision::Transcode,
             },
             audio: match top.audio {
+                // A file without audio has nothing converted: the decision has no "none".
                 AudioAction::Copy | AudioAction::Omit => StreamDecision::Copy,
                 AudioAction::ConvertToAac => StreamDecision::Transcode,
             },
