@@ -1,5 +1,6 @@
-//! An MCP client signed in through OAuth on the official API: registration, approval, the
-//! code exchanged with PKCE, refresh tokens rotated and a spent one revoking its grant.
+//! An MCP client signed in through OAuth on the official API: registration, approval once an
+//! owner allowed it, the code exchanged with PKCE, refresh tokens rotated and a spent one
+//! revoking its grant.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -39,6 +40,11 @@ async fn fixture() -> Fixture {
         .await
         .unwrap()
         .id;
+    // An owner switched alice's MCP extension on.
+    access
+        .connect_extension(alice, Extension::Mcp, "mcp", 0)
+        .await
+        .unwrap();
     let schema = build_schema(ApiContext {
         capabilities: klapz_core::ServerCapabilities::new(
             klapz_core::ServerIdentity::new("0000000000000000000000000000000000000000", "0.1.0"),
@@ -216,14 +222,6 @@ async fn a_client_registers_is_approved_and_redeems_its_code_once() {
         "{redirect}"
     );
     assert!(redirect.ends_with("&state=s+t"), "{redirect}");
-    // Approving connected alice through MCP.
-    assert!(fixture
-        .access
-        .extensions(fixture.alice)
-        .await
-        .unwrap()
-        .iter()
-        .any(|connection| connection.extension == Extension::Mcp && connection.enabled));
 
     let code = redirect
         .split_once("code=")
@@ -371,4 +369,41 @@ async fn a_registration_names_safe_addresses_only() {
         fixture.register(&[]).await["userErrors"][0]["code"],
         "REDIRECT_URI_COUNT"
     );
+}
+
+#[tokio::test]
+async fn a_user_whose_mcp_an_owner_has_not_switched_on_approves_nothing() {
+    let fixture = fixture().await;
+    fixture
+        .access
+        .disable_extension(fixture.alice, Extension::Mcp, 0)
+        .await
+        .unwrap();
+    let client_id = fixture.register(&[CALLBACK]).await["clientId"].clone();
+    let refused = fixture
+        .answer(
+            "approveMcpClient",
+            json!({
+                "clientId": client_id, "redirectUri": CALLBACK, "state": "x",
+                "codeChallenge": CHALLENGE, "codeChallengeMethod": "S256",
+            }),
+        )
+        .await;
+    assert_eq!(
+        refused,
+        json!({
+            "redirectTo": format!(
+                "{CALLBACK}?error=access_denied&error_description=an+owner+has+not+switched+this+user%27s+MCP+extension+on&state=x"
+            ),
+            "userErrors": [{ "field": [], "code": "EXTENSION_DISABLED" }],
+        })
+    );
+    // Approving did not switch it on.
+    assert!(!fixture
+        .access
+        .extensions(fixture.alice)
+        .await
+        .unwrap()
+        .iter()
+        .any(|connection| connection.extension == Extension::Mcp && connection.enabled));
 }

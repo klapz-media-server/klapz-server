@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::access::{
-    new_device_id, new_token, token_digest, AccessError, AccessRepository, Extension,
+    new_device_id, new_token, open_device, token_digest, AccessError, AccessRepository, Extension,
     ExtensionDevice, Grant, Rotation,
 };
 use crate::account::SessionKey;
@@ -410,7 +410,7 @@ pub async fn refresh(
 }
 
 /// What an access token opens at `now`: its user's rights, while its grant stands, the
-/// connection is on and the user active.
+/// connection is on and the user active. The grant's use is recorded.
 ///
 /// # Errors
 ///
@@ -422,7 +422,7 @@ pub async fn grant_of_access(
     now: i64,
 ) -> Result<Option<Grant>, AccessError> {
     match key.access(token, now) {
-        Some((user, grant)) => access.device_grant(Extension::Mcp, user, &grant).await,
+        Some((user, grant)) => open_device(access, Extension::Mcp, user, &grant, now).await,
         None => Ok(None),
     }
 }

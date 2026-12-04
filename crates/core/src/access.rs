@@ -57,11 +57,12 @@ impl Extension {
 
     /// Whether a user switches the connection on and off for itself, where an owner must for
     /// the others. Jellyfin's clients sign in with the user's own password, so switching it on
-    /// opens the user's libraries to the user alone; Plex's is an owner's to grant, the user
-    /// then pairing its plex.tv account.
+    /// opens the user's libraries to the user alone. Plex's is an owner's to grant, the user
+    /// then pairing its plex.tv account; MCP's too, the user then creating its tokens or
+    /// approving its clients: an assistant acting as a user is the owners' to allow.
     #[must_use]
     pub const fn connected_by_its_user(self) -> bool {
-        matches!(self, Self::Jellyfin | Self::Mcp)
+        matches!(self, Self::Jellyfin)
     }
 }
 
@@ -161,13 +162,21 @@ impl std::fmt::Debug for RemoteAccount {
     }
 }
 
-/// A device signed in through an extension, as its user sees it.
+/// A device signed in through an extension, as its user sees it. Times in epoch seconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedInDevice {
     pub device: ExtensionDevice,
-    /// Its last sign-in, in epoch seconds.
+    /// Its first sign-in.
+    pub created_at: i64,
+    /// Its last sign-in.
     pub signed_in_at: i64,
+    /// The last time its token opened something, to the minute
+    /// ([`DEVICE_USE_RESOLUTION_SECONDS`]); `None` before the first.
+    pub last_used_at: Option<i64>,
 }
+
+/// How finely a device's last use is kept: a client calling many times a minute writes it once.
+pub const DEVICE_USE_RESOLUTION_SECONDS: i64 = 60;
 
 /// What spending a refresh token did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -278,8 +287,34 @@ pub fn new_token() -> String {
     )
 }
 
+/// What a device's credential opens at `now`: its user's rights while the device stands, its
+/// connection is on and its user active. The use is recorded; failing to record it is logged
+/// and does not refuse the caller.
+///
+/// # Errors
+///
+/// A storage failure looking the device up.
+pub async fn open_device(
+    access: &dyn AccessRepository,
+    extension: Extension,
+    user: UserId,
+    device_id: &str,
+    now: i64,
+) -> Result<Option<Grant>, AccessError> {
+    let grant = access.device_grant(extension, user, device_id).await?;
+    if grant.is_some() {
+        if let Err(error) = access
+            .mark_device_used(extension, user, device_id, now)
+            .await
+        {
+            tracing::warn!(%error, "could not record a device's use");
+        }
+    }
+    Ok(grant)
+}
+
 /// An id for a device the server names itself, having no client to choose one: an MCP
-/// client's grant.
+/// client's grant or personal token.
 #[must_use]
 pub fn new_device_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
@@ -571,6 +606,25 @@ pub trait AccessRepository: Send + Sync + std::fmt::Debug {
         extension: Extension,
         token_digest: &str,
     ) -> Result<Option<Grant>, AccessError>;
+
+    /// The user and the id of the device a token was given to on an extension, whatever the
+    /// state of the connection and the user: [`AccessRepository::device_grant`] says what it
+    /// opens.
+    async fn device_of_token(
+        &self,
+        extension: Extension,
+        token_digest: &str,
+    ) -> Result<Option<(UserId, String)>, AccessError>;
+
+    /// Records that a device's token opened something at `now`, unless its last use is less
+    /// than [`DEVICE_USE_RESOLUTION_SECONDS`] old.
+    async fn mark_device_used(
+        &self,
+        extension: Extension,
+        user: UserId,
+        device_id: &str,
+        now: i64,
+    ) -> Result<(), AccessError>;
 
     /// Ties a connection to an account, replacing the one it had.
     ///

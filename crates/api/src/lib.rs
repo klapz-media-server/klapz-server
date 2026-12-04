@@ -34,6 +34,7 @@ pub mod library_management;
 pub mod loader;
 pub mod marker;
 pub mod mcp_oauth;
+pub mod mcp_token;
 pub mod media;
 pub mod node;
 pub mod play_queue;

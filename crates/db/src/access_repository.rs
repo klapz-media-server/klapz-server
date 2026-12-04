@@ -3,14 +3,14 @@
 use klapz_core::access::{
     AccessError, AccessRepository, AccountLink, Extension, ExtensionDevice, Grant,
     LibraryPermission, LibraryRole, Login, NewUser, RemoteAccount, Rotation, ServerRole,
-    SignedInDevice, User, UserExtension,
+    SignedInDevice, User, UserExtension, DEVICE_USE_RESOLUTION_SECONDS,
 };
 use klapz_core::page::{Page, Window};
 use klapz_core::{SectionId, UserId};
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{
-    ActiveValue, ColumnTrait, DatabaseConnection, EntityTrait, Order, QueryFilter, QueryOrder,
-    QuerySelect, SqlErr, TransactionTrait,
+    ActiveValue, ColumnTrait, Condition, DatabaseConnection, EntityTrait, Order, QueryFilter,
+    QueryOrder, QuerySelect, SqlErr, TransactionTrait,
 };
 
 use crate::entity::{
@@ -587,6 +587,46 @@ impl AccessRepository for SqlAccessRepository {
         }
     }
 
+    async fn device_of_token(
+        &self,
+        extension: Extension,
+        token_digest: &str,
+    ) -> Result<Option<(UserId, String)>, AccessError> {
+        Ok(extension_device::Entity::find()
+            .filter(extension_device::Column::Extension.eq(extension_name(extension)))
+            .filter(extension_device::Column::TokenDigest.eq(token_digest))
+            .one(&self.connection)
+            .await
+            .map_err(storage)?
+            .map(|device| (UserId::new(device.user_id), device.device_id)))
+    }
+
+    async fn mark_device_used(
+        &self,
+        extension: Extension,
+        user: UserId,
+        device_id: &str,
+        now: i64,
+    ) -> Result<(), AccessError> {
+        extension_device::Entity::update_many()
+            .col_expr(extension_device::Column::LastUsedAt, now.into())
+            .filter(extension_device::Column::UserId.eq(user.get()))
+            .filter(extension_device::Column::Extension.eq(extension_name(extension)))
+            .filter(extension_device::Column::DeviceId.eq(device_id))
+            .filter(
+                Condition::any()
+                    .add(extension_device::Column::LastUsedAt.is_null())
+                    .add(
+                        extension_device::Column::LastUsedAt
+                            .lte(now - DEVICE_USE_RESOLUTION_SECONDS),
+                    ),
+            )
+            .exec(&self.connection)
+            .await
+            .map_err(storage)?;
+        Ok(())
+    }
+
     async fn issue_device_token(
         &self,
         user: UserId,
@@ -615,6 +655,7 @@ impl AccessRepository for SqlAccessRepository {
             previous_token_digest: ActiveValue::Set(None),
             created_at: ActiveValue::Set(now),
             updated_at: ActiveValue::Set(now),
+            last_used_at: ActiveValue::NotSet,
         };
         extension_device::Entity::insert(row)
             .on_conflict(
@@ -668,6 +709,7 @@ impl AccessRepository for SqlAccessRepository {
             previous_token_digest: ActiveValue::Set(None),
             created_at: ActiveValue::Set(now),
             updated_at: ActiveValue::Set(now),
+            last_used_at: ActiveValue::NotSet,
         };
         extension_device::Entity::insert(row)
             .exec(&self.connection)
@@ -809,7 +851,9 @@ impl AccessRepository for SqlAccessRepository {
                     client: row.client,
                     client_version: row.client_version,
                 },
+                created_at: row.created_at,
                 signed_in_at: row.updated_at,
+                last_used_at: row.last_used_at,
             })
             .collect())
     }

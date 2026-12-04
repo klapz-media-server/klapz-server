@@ -46,8 +46,8 @@ Our own model; Plex's sharing model (accounts table, home/restricted flags,
 ## Transport (`server::auth`)
 
 - Every request is a user's: a plex.tv token resolved through `extension_account`, a Jellyfin
-  device token (below `/jellyfin` only), an MCP OAuth access token (`/mcp` only, see
-  `mcp-adapter`), or a session. No operator, no admin token, no trusted
+  device token (below `/jellyfin` only), an MCP personal token or OAuth access token (`/mcp`
+  only, see `mcp-adapter`), or a session. No operator, no admin token, no trusted
   network. Precedence: Plex token, bearer, cookie.
 - Sessions: HS256 JWT (`KLAPZ_SESSION_SECRET`, ≥ 32 bytes) in `klapz_session`, `HttpOnly;
   SameSite=Lax`, `Secure` unless `KLAPZ_INSECURE_COOKIES=1`, 30 days, nothing stored; the user's
@@ -70,8 +70,9 @@ Our own model; Plex's sharing model (accounts table, home/restricted flags,
 ## Pairing and extensions
 
 `pairExtension`, `moveExtension`, `unpairExtension` are open to owners and the user named;
-switching Plex on/off stays the owners'; Jellyfin's and MCP's the user switches itself
-(`Extension::connected_by_its_user`). plex.tv is reached only through the `AccountDirectory`
+switching Plex and MCP on/off stays the owners'; Jellyfin's the user switches itself
+(`Extension::connected_by_its_user`). `forgetExtensionDevice` is open to owners and the user
+named. plex.tv is reached only through the `AccountDirectory`
 port (`api-plex::plex_tv`). The account token is stored in clear (the server must present it);
 addresses are republished at startup and hourly.
 

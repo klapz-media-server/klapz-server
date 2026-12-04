@@ -3961,6 +3961,202 @@
           "possibleTypes": null
         },
         {
+          "kind": "OBJECT",
+          "name": "CreateMcpTokenError",
+          "description": "A problem with what was asked.",
+          "fields": [
+            {
+              "name": "field",
+              "description": "The input field at fault, as a path from the input's root. Empty when the fault is\nnot one field's.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "LIST",
+                  "name": null,
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "SCALAR",
+                      "name": "String",
+                      "ofType": null
+                    }
+                  }
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "message",
+              "description": "What went wrong, for a person.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "code",
+              "description": "What went wrong, for a program.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "ENUM",
+                  "name": "CreateMcpTokenErrorCode",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "inputFields": null,
+          "interfaces": [],
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
+          "kind": "ENUM",
+          "name": "CreateMcpTokenErrorCode",
+          "description": "Why a personal token was not created.",
+          "fields": null,
+          "inputFields": null,
+          "interfaces": null,
+          "enumValues": [
+            {
+              "name": "EXTENSION_DISABLED",
+              "description": "An owner has not switched the caller's MCP extension on.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "INVALID_NAME",
+              "description": "The name is empty or longer than 64 characters.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "possibleTypes": null
+        },
+        {
+          "kind": "INPUT_OBJECT",
+          "name": "CreateMcpTokenInput",
+          "description": "A token to create for one of the caller's MCP clients.",
+          "fields": null,
+          "inputFields": [
+            {
+              "name": "clientMutationId",
+              "description": "Echoed back in the payload, for the client to match the two.",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "defaultValue": null
+            },
+            {
+              "name": "name",
+              "description": "The client the token is for, as the caller will recognize it in its list: `Claude Code\non my laptop`. 1 to 64 characters.",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              },
+              "defaultValue": null
+            }
+          ],
+          "interfaces": null,
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
+          "kind": "OBJECT",
+          "name": "CreateMcpTokenPayload",
+          "description": "What `createMcpToken` did.",
+          "fields": [
+            {
+              "name": "clientMutationId",
+              "description": "The value the input carried.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "token",
+              "description": "The token, which `/mcp` takes as `Authorization: Bearer`. Shown this once: the server\nkeeps only its digest. Null when it was not created.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "device",
+              "description": "The token as a device of the caller's MCP extension, which `forgetExtensionDevice`\nrevokes. Null when it was not created.",
+              "args": [],
+              "type": {
+                "kind": "OBJECT",
+                "name": "ExtensionDevice",
+                "ofType": null
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "userErrors",
+              "description": "Why it was not created. Empty when it was.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "LIST",
+                  "name": null,
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "OBJECT",
+                      "name": "CreateMcpTokenError",
+                      "ofType": null
+                    }
+                  }
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "inputFields": null,
+          "interfaces": [],
+          "enumValues": null,
+          "possibleTypes": null
+        },
+        {
           "kind": "INPUT_OBJECT",
           "name": "CreatePlayQueueInput",
           "description": "A play queue to create.",
@@ -6934,7 +7130,7 @@
             },
             {
               "name": "client",
-              "description": "The application that signed in.",
+              "description": "The application that signed in. Empty for an MCP personal token, which no\napplication signed in for.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -6965,6 +7161,22 @@
               "deprecationReason": null
             },
             {
+              "name": "createdAt",
+              "description": "Its first sign-in: when an MCP personal token was created.",
+              "args": [],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "DateTime",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
               "name": "signedInAt",
               "description": "Its last sign-in.",
               "args": [],
@@ -6976,6 +7188,18 @@
                   "name": "DateTime",
                   "ofType": null
                 }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "lastUsedAt",
+              "description": "The last time its token opened something, to the minute. Null until it has: a token\nnever used, or not since this was recorded.",
+              "args": [],
+              "type": {
+                "kind": "SCALAR",
+                "name": "DateTime",
+                "ofType": null
               },
               "isDeprecated": false,
               "deprecationReason": null
@@ -7198,7 +7422,7 @@
             },
             {
               "name": "MCP",
-              "description": "The Model Context Protocol, at `/mcp`: an assistant's client reading the schema and\nrunning queries and mutations as the user, signed in through OAuth.",
+              "description": "The Model Context Protocol, at `/mcp`: an assistant's client reading the schema and\nrunning queries and mutations as the user, with a personal token the user created or\nsigned in through OAuth. An owner switches it on; the user then sets its clients up.",
               "isDeprecated": false,
               "deprecationReason": null
             }
@@ -17609,7 +17833,7 @@
           "fields": [
             {
               "name": "field",
-              "description": "The input field at fault, as a path from the input's root.",
+              "description": "The input field at fault, as a path from the input's root. Empty when the fault is\nnot one field's.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
@@ -17698,6 +17922,12 @@
             {
               "name": "INVALID_CHALLENGE",
               "description": "PKCE is required, with `S256` and a challenge of 43 base64url characters.",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "EXTENSION_DISABLED",
+              "description": "An owner has not switched the caller's MCP extension on: the client is told the\naccess was denied.",
               "isDeprecated": false,
               "deprecationReason": null
             }
@@ -21332,7 +21562,7 @@
             },
             {
               "name": "disableExtension",
-              "description": "Switches a user's connection off: it opens nothing more, its devices are forgotten and\nits identifier is kept. Whether it was on. For the server's owners; through Jellyfin,\nfor the user itself too.",
+              "description": "Switches a user's connection off: it opens nothing more, its devices are forgotten (for\nMCP, its personal tokens and OAuth grants) and its identifier is kept. Whether it was\non. For the server's owners; through Jellyfin, for the user itself too.",
               "args": [
                 {
                   "name": "userId",
@@ -21377,7 +21607,7 @@
             },
             {
               "name": "connectExtension",
-              "description": "Connects a user through an extension, or switches its connection back on, keeping the\nidentifier clients recognize. No token comes of it: Plex's clients present the one\nplex.tv hands them once the user paired, Jellyfin's sign in with the user's password,\nMCP's through OAuth, which connects the user approving one. For the server's owners;\nthrough Jellyfin and MCP, for the user itself too.",
+              "description": "Connects a user through an extension, or switches its connection back on, keeping the\nidentifier clients recognize. No token comes of it: Plex's clients present the one\nplex.tv hands them once the user paired, Jellyfin's sign in with the user's password,\nMCP's present a token the user creates with `createMcpToken` or sign in through OAuth.\nFor the server's owners; through Jellyfin, for the user itself too.",
               "args": [
                 {
                   "name": "userId",
@@ -21422,7 +21652,7 @@
             },
             {
               "name": "forgetExtensionDevice",
-              "description": "Signs one device out of a user's connection: its token opens nothing more, and the\ndevice signs in again with the password. Whether there was such a device. For the\nserver's owners, and for the user itself.",
+              "description": "Signs one device out of a user's connection: its token opens nothing more. A Jellyfin\ndevice signs in again with the password; an MCP personal token or OAuth grant is\nrevoked. Whether there was such a device. For the server's owners, and for the user\nitself.",
               "args": [
                 {
                   "name": "userId",
@@ -21758,6 +21988,37 @@
               "deprecationReason": null
             },
             {
+              "name": "createMcpToken",
+              "description": "Creates a personal token for one of the caller's MCP clients, which `/mcp` takes as\n`Authorization: Bearer`: shown once, kept as a digest, and listed as a device of the\ncaller's MCP extension until `forgetExtensionDevice` revokes it. It opens `/mcp` alone,\nwith the caller's rights. An owner must have switched the caller's MCP extension on.",
+              "args": [
+                {
+                  "name": "input",
+                  "description": "The client the token is for.",
+                  "type": {
+                    "kind": "NON_NULL",
+                    "name": null,
+                    "ofType": {
+                      "kind": "INPUT_OBJECT",
+                      "name": "CreateMcpTokenInput",
+                      "ofType": null
+                    }
+                  },
+                  "defaultValue": null
+                }
+              ],
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "OBJECT",
+                  "name": "CreateMcpTokenPayload",
+                  "ofType": null
+                }
+              },
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
               "name": "registerMcpClient",
               "description": "Registers an MCP client for OAuth (RFC 7591), what `/oauth/register` binds onto. Stores\nnothing: the identifier carries the registration. Open to anyone.",
               "args": [
@@ -21790,7 +22051,7 @@
             },
             {
               "name": "approveMcpClient",
-              "description": "Approves an MCP client's OAuth request for the caller, switching the caller's MCP\nconnection on: answers where to send the browser, the client's redirect URI with a code\ngood once for a minute. PKCE with `S256` is required.",
+              "description": "Approves an MCP client's OAuth request for the caller, once an owner switched the\ncaller's MCP extension on: answers where to send the browser, the client's redirect URI\nwith a code good once for a minute. PKCE with `S256` is required.",
               "args": [
                 {
                   "name": "input",
@@ -38135,7 +38396,7 @@
             },
             {
               "name": "devices",
-              "description": "The devices holding a token of their own on this connection: Jellyfin's clients signed\nin with the user's password, the MCP clients the user approved (`deviceName` the\nclient's, `client` the host it was sent back to). The latest first; empty for Plex.",
+              "description": "The devices holding a token of their own on this connection: Jellyfin's clients signed\nin with the user's password; for MCP, the user's personal tokens (`deviceName` the name\nit gave, `client` empty) and the clients it approved through OAuth (`deviceName` the\nclient's, `client` the host it was sent back to). The latest sign-in first; empty for\nPlex.",
               "args": [],
               "type": {
                 "kind": "NON_NULL",
