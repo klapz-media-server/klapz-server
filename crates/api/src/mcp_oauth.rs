@@ -6,7 +6,7 @@
 //! verifier or a refresh token, is the credential.
 
 use async_graphql::{Context, Enum, InputObject, Object, Result, SimpleObject};
-use klapz_core::access::{new_external_id, Extension};
+use klapz_core::access::Extension;
 use klapz_core::now_epoch;
 use klapz_core::oauth::{
     checked_client, is_challenge, redirect_allowed, redirect_host, Approval, Client, CodeExchange,
@@ -32,12 +32,16 @@ pub enum McpAuthorizationErrorCode {
     RedirectUriCount,
     /// PKCE is required, with `S256` and a challenge of 43 base64url characters.
     InvalidChallenge,
+    /// An owner has not switched the caller's MCP extension on: the client is told the
+    /// access was denied.
+    ExtensionDisabled,
 }
 
 /// A problem with what was asked.
 #[derive(Debug, Clone, SimpleObject)]
 pub struct McpAuthorizationError {
-    /// The input field at fault, as a path from the input's root.
+    /// The input field at fault, as a path from the input's root. Empty when the fault is
+    /// not one field's.
     pub field: Vec<String>,
     /// What went wrong, for a person.
     pub message: String,
@@ -226,7 +230,8 @@ fn with_state<'a>(pairs: &mut Vec<(&'a str, &'a str)>, state: Option<&'a str>) {
 }
 
 /// Approves a client for the caller: a code good once for a minute goes back to it. The caller's
-/// MCP connection is switched on if it was not, since approving is the user connecting itself.
+/// MCP connection must be on: switching it on is an owner's to decide, approving a client the
+/// user's.
 pub(crate) async fn approve_mcp_client(
     context: &Context<'_>,
     input: AnswerMcpClientInput,
@@ -263,10 +268,29 @@ pub(crate) async fn approve_mcp_client(
         ));
     };
     let api = context.data::<ApiContext>()?;
+    let connected = api
+        .access
+        .extensions(caller.user)
+        .await?
+        .iter()
+        .any(|connection| connection.extension == Extension::Mcp && connection.enabled);
+    if !connected {
+        let description = "an owner has not switched this user's MCP extension on";
+        let mut pairs = vec![
+            ("error", "access_denied"),
+            ("error_description", description),
+        ];
+        with_state(&mut pairs, input.state.as_deref());
+        return Ok(answer(
+            Some(with_query(&input.redirect_uri, &pairs)),
+            vec![McpAuthorizationError {
+                field: Vec::new(),
+                message: description.to_owned(),
+                code: McpAuthorizationErrorCode::ExtensionDisabled,
+            }],
+        ));
+    }
     let now = now_epoch();
-    api.access
-        .connect_extension(caller.user, Extension::Mcp, &new_external_id(), now)
-        .await?;
     let code = sessions(context)?.codes().issue(
         Approval {
             user: caller.user,

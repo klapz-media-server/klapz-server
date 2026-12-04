@@ -1390,6 +1390,78 @@ input CreateLibraryInput {
 }
 
 """
+A problem with what was asked.
+"""
+type CreateMcpTokenError {
+	"""
+	The input field at fault, as a path from the input's root. Empty when the fault is
+	not one field's.
+	"""
+	field: [String!]!
+	"""
+	What went wrong, for a person.
+	"""
+	message: String!
+	"""
+	What went wrong, for a program.
+	"""
+	code: CreateMcpTokenErrorCode!
+}
+
+"""
+Why a personal token was not created.
+"""
+enum CreateMcpTokenErrorCode {
+	"""
+	An owner has not switched the caller's MCP extension on.
+	"""
+	EXTENSION_DISABLED
+	"""
+	The name is empty or longer than 64 characters.
+	"""
+	INVALID_NAME
+}
+
+"""
+A token to create for one of the caller's MCP clients.
+"""
+input CreateMcpTokenInput {
+	"""
+	Echoed back in the payload, for the client to match the two.
+	"""
+	clientMutationId: String
+	"""
+	The client the token is for, as the caller will recognize it in its list: `Claude Code
+	on my laptop`. 1 to 64 characters.
+	"""
+	name: String!
+}
+
+"""
+What `createMcpToken` did.
+"""
+type CreateMcpTokenPayload {
+	"""
+	The value the input carried.
+	"""
+	clientMutationId: String
+	"""
+	The token, which `/mcp` takes as `Authorization: Bearer`. Shown this once: the server
+	keeps only its digest. Null when it was not created.
+	"""
+	token: String
+	"""
+	The token as a device of the caller's MCP extension, which `forgetExtensionDevice`
+	revokes. Null when it was not created.
+	"""
+	device: ExtensionDevice
+	"""
+	Why it was not created. Empty when it was.
+	"""
+	userErrors: [CreateMcpTokenError!]!
+}
+
+"""
 A play queue to create.
 """
 input CreatePlayQueueInput {
@@ -2396,7 +2468,8 @@ type ExtensionDevice {
 	"""
 	deviceName: String!
 	"""
-	The application that signed in.
+	The application that signed in. Empty for an MCP personal token, which no
+	application signed in for.
 	"""
 	client: String!
 	"""
@@ -2404,9 +2477,18 @@ type ExtensionDevice {
 	"""
 	clientVersion: String!
 	"""
+	Its first sign-in: when an MCP personal token was created.
+	"""
+	createdAt: DateTime!
+	"""
 	Its last sign-in.
 	"""
 	signedInAt: DateTime!
+	"""
+	The last time its token opened something, to the minute. Null until it has: a token
+	never used, or not since this was recorded.
+	"""
+	lastUsedAt: DateTime
 }
 
 """
@@ -2485,7 +2567,8 @@ enum ExtensionType {
 	JELLYFIN
 	"""
 	The Model Context Protocol, at `/mcp`: an assistant's client reading the schema and
-	running queries and mutations as the user, signed in through OAuth.
+	running queries and mutations as the user, with a personal token the user created or
+	signed in through OAuth. An owner switches it on; the user then sets its clients up.
 	"""
 	MCP
 }
@@ -7311,7 +7394,8 @@ A problem with what was asked.
 """
 type McpAuthorizationError {
 	"""
-	The input field at fault, as a path from the input's root.
+	The input field at fault, as a path from the input's root. Empty when the fault is
+	not one field's.
 	"""
 	field: [String!]!
 	"""
@@ -7345,6 +7429,11 @@ enum McpAuthorizationErrorCode {
 	PKCE is required, with `S256` and a challenge of 43 base64url characters.
 	"""
 	INVALID_CHALLENGE
+	"""
+	An owner has not switched the caller's MCP extension on: the client is told the
+	access was denied.
+	"""
+	EXTENSION_DISABLED
 }
 
 type McpClient {
@@ -8613,9 +8702,9 @@ type Mutation {
 		libraryId: ID!
 	): Boolean!
 	"""
-	Switches a user's connection off: it opens nothing more, its devices are forgotten and
-	its identifier is kept. Whether it was on. For the server's owners; through Jellyfin,
-	for the user itself too.
+	Switches a user's connection off: it opens nothing more, its devices are forgotten (for
+	MCP, its personal tokens and OAuth grants) and its identifier is kept. Whether it was
+	on. For the server's owners; through Jellyfin, for the user itself too.
 	"""
 	disableExtension(
 		"""
@@ -8631,8 +8720,8 @@ type Mutation {
 	Connects a user through an extension, or switches its connection back on, keeping the
 	identifier clients recognize. No token comes of it: Plex's clients present the one
 	plex.tv hands them once the user paired, Jellyfin's sign in with the user's password,
-	MCP's through OAuth, which connects the user approving one. For the server's owners;
-	through Jellyfin and MCP, for the user itself too.
+	MCP's present a token the user creates with `createMcpToken` or sign in through OAuth.
+	For the server's owners; through Jellyfin, for the user itself too.
 	"""
 	connectExtension(
 		"""
@@ -8645,9 +8734,10 @@ type Mutation {
 		extension: ExtensionType!
 	): ExtensionCredentials!
 	"""
-	Signs one device out of a user's connection: its token opens nothing more, and the
-	device signs in again with the password. Whether there was such a device. For the
-	server's owners, and for the user itself.
+	Signs one device out of a user's connection: its token opens nothing more. A Jellyfin
+	device signs in again with the password; an MCP personal token or OAuth grant is
+	revoked. Whether there was such a device. For the server's owners, and for the user
+	itself.
 	"""
 	forgetExtensionDevice(
 		"""
@@ -8761,6 +8851,18 @@ type Mutation {
 		input: ExtensionSignInInput!
 	): ExtensionSignInPayload!
 	"""
+	Creates a personal token for one of the caller's MCP clients, which `/mcp` takes as
+	`Authorization: Bearer`: shown once, kept as a digest, and listed as a device of the
+	caller's MCP extension until `forgetExtensionDevice` revokes it. It opens `/mcp` alone,
+	with the caller's rights. An owner must have switched the caller's MCP extension on.
+	"""
+	createMcpToken(
+		"""
+		The client the token is for.
+		"""
+		input: CreateMcpTokenInput!
+	): CreateMcpTokenPayload!
+	"""
 	Registers an MCP client for OAuth (RFC 7591), what `/oauth/register` binds onto. Stores
 	nothing: the identifier carries the registration. Open to anyone.
 	"""
@@ -8771,9 +8873,9 @@ type Mutation {
 		input: RegisterMcpClientInput!
 	): RegisterMcpClientPayload!
 	"""
-	Approves an MCP client's OAuth request for the caller, switching the caller's MCP
-	connection on: answers where to send the browser, the client's redirect URI with a code
-	good once for a minute. PKCE with `S256` is required.
+	Approves an MCP client's OAuth request for the caller, once an owner switched the
+	caller's MCP extension on: answers where to send the browser, the client's redirect URI
+	with a code good once for a minute. PKCE with `S256` is required.
 	"""
 	approveMcpClient(
 		"""
@@ -14460,8 +14562,10 @@ type UserExtension {
 	account: AccountLink
 	"""
 	The devices holding a token of their own on this connection: Jellyfin's clients signed
-	in with the user's password, the MCP clients the user approved (`deviceName` the
-	client's, `client` the host it was sent back to). The latest first; empty for Plex.
+	in with the user's password; for MCP, the user's personal tokens (`deviceName` the name
+	it gave, `client` empty) and the clients it approved through OAuth (`deviceName` the
+	client's, `client` the host it was sent back to). The latest sign-in first; empty for
+	Plex.
 	"""
 	devices: [ExtensionDevice!]!
 }

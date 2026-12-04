@@ -1928,6 +1928,13 @@ type StoredDevice = (
     i64,
 );
 
+/// When [`InMemoryAccess`]'s devices first signed in and were last used, by user, extension and
+/// device.
+type DeviceUses = std::collections::HashMap<
+    (crate::ids::UserId, crate::access::Extension, String),
+    (i64, Option<i64>),
+>;
+
 /// What [`InMemoryAccess`] keeps of an OAuth grant beside its device: its client's digest and
 /// the refresh token it replaced.
 type StoredGrant = (String, Option<String>);
@@ -1941,6 +1948,8 @@ pub struct InMemoryAccess {
     devices: std::sync::Mutex<Vec<StoredDevice>>,
     /// An OAuth grant's client digest and the refresh token it replaced, by user and device.
     grants: std::sync::Mutex<std::collections::HashMap<(crate::ids::UserId, String), StoredGrant>>,
+    /// A device's first sign-in and last use, by user and device.
+    device_uses: std::sync::Mutex<DeviceUses>,
     accounts: std::sync::Mutex<Vec<crate::access::AccountLink>>,
     passwords: std::sync::Mutex<Vec<(crate::ids::UserId, String)>>,
 }
@@ -2303,6 +2312,9 @@ impl crate::access::AccessRepository for InMemoryAccess {
         if !connected {
             return Err(crate::access::AccessError::NotConnected);
         }
+        locked(&self.device_uses)
+            .entry((user, extension, device.id.clone()))
+            .or_insert((now, None));
         let mut devices = locked(&self.devices);
         devices.retain(|(owner, of, held, ..)| {
             (*owner, *of) != (user, extension) || held.id != device.id
@@ -2336,12 +2348,21 @@ impl crate::access::AccessRepository for InMemoryAccess {
         user: crate::ids::UserId,
         extension: crate::access::Extension,
     ) -> Result<Vec<crate::access::SignedInDevice>, crate::access::AccessError> {
+        let times = locked(&self.device_uses);
         let mut found: Vec<crate::access::SignedInDevice> = locked(&self.devices)
             .iter()
             .filter(|(owner, of, ..)| (*owner, *of) == (user, extension))
-            .map(|(_, _, device, _, at)| crate::access::SignedInDevice {
-                device: device.clone(),
-                signed_in_at: *at,
+            .map(|(_, _, device, _, at)| {
+                let (created_at, last_used_at) = times
+                    .get(&(user, extension, device.id.clone()))
+                    .copied()
+                    .unwrap_or((*at, None));
+                crate::access::SignedInDevice {
+                    device: device.clone(),
+                    created_at,
+                    signed_in_at: *at,
+                    last_used_at,
+                }
             })
             .collect();
         found.sort_by_key(|device| std::cmp::Reverse(device.signed_in_at));
@@ -2400,6 +2421,36 @@ impl crate::access::AccessRepository for InMemoryAccess {
             extension,
             permissions,
         }))
+    }
+
+    async fn device_of_token(
+        &self,
+        extension: crate::access::Extension,
+        token_digest: &str,
+    ) -> Result<Option<(crate::ids::UserId, String)>, crate::access::AccessError> {
+        Ok(locked(&self.devices)
+            .iter()
+            .find(|(_, of, _, digest, _)| *of == extension && digest == token_digest)
+            .map(|(owner, _, device, ..)| (*owner, device.id.clone())))
+    }
+
+    async fn mark_device_used(
+        &self,
+        extension: crate::access::Extension,
+        user: crate::ids::UserId,
+        device_id: &str,
+        now: i64,
+    ) -> Result<(), crate::access::AccessError> {
+        if let Some((_, last_used_at)) =
+            locked(&self.device_uses).get_mut(&(user, extension, device_id.to_owned()))
+        {
+            if last_used_at
+                .is_none_or(|at| now - at >= crate::access::DEVICE_USE_RESOLUTION_SECONDS)
+            {
+                *last_used_at = Some(now);
+            }
+        }
+        Ok(())
     }
 
     async fn open_grant(

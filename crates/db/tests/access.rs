@@ -1066,3 +1066,78 @@ async fn an_oauth_refresh_token_unspent_too_long_is_forgotten() {
         .unwrap()
         .is_empty());
 }
+
+#[tokio::test]
+async fn a_device_keeps_when_it_was_created_and_last_used_to_the_minute() {
+    let repository = repository().await;
+    let user = on_jellyfin(&repository, "a@example.org").await;
+    repository
+        .issue_device_token(
+            user,
+            Extension::Jellyfin,
+            &device("d1"),
+            &token_digest("t1"),
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repository
+            .device_of_token(Extension::Jellyfin, &token_digest("t1"))
+            .await
+            .unwrap(),
+        Some((user, "d1".to_owned()))
+    );
+    assert_eq!(
+        repository
+            .device_of_token(Extension::Mcp, &token_digest("t1"))
+            .await
+            .unwrap(),
+        None
+    );
+    let mark_used = |at: i64| {
+        let repository = &repository;
+        async move {
+            repository
+                .mark_device_used(Extension::Jellyfin, user, "d1", at)
+                .await
+                .unwrap();
+            repository
+                .devices(user, Extension::Jellyfin)
+                .await
+                .unwrap()
+                .remove(0)
+        }
+    };
+    let listed = repository
+        .devices(user, Extension::Jellyfin)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!((listed.created_at, listed.last_used_at), (NOW, None));
+    assert_eq!(mark_used(NOW + 5).await.last_used_at, Some(NOW + 5));
+    // Within the minute, nothing is written.
+    assert_eq!(mark_used(NOW + 30).await.last_used_at, Some(NOW + 5));
+    assert_eq!(mark_used(NOW + 65).await.last_used_at, Some(NOW + 65));
+
+    // Signing in again keeps when the device first did, and its last use.
+    repository
+        .issue_device_token(
+            user,
+            Extension::Jellyfin,
+            &device("d1"),
+            &token_digest("t2"),
+            NOW + 100,
+        )
+        .await
+        .unwrap();
+    let again = repository
+        .devices(user, Extension::Jellyfin)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        (again.created_at, again.signed_in_at, again.last_used_at),
+        (NOW, NOW + 100, Some(NOW + 65))
+    );
+}
