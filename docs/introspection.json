@@ -33541,7 +33541,7 @@
             },
             {
               "name": "videoCodecs",
-              "description": "The video codecs the player decodes, as `MediaStream.codec` names them (`h264`, `hevc`,\n`vp9`, `av1`): video in another is re-encoded. Left out, any the protocol carries is sent\nas it is, for a player that asks for a copy only of what it decodes.",
+              "description": "The video codecs the player decodes, as `MediaStream.codec` names them (`h264`, `hevc`,\n`vp8`, `vp9`, `av1`): video in another is re-encoded. Over DASH a VP8 copy comes in `WebM`\nsegments, every other video in fragmented MP4. Left out, any the protocol carries is sent\nas it is, for a player that asks for a copy only of what it decodes.",
               "type": {
                 "kind": "LIST",
                 "name": null,
