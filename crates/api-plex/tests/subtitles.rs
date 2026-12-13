@@ -827,8 +827,11 @@ async fn reading_a_translation_sends_the_player_to_the_address_it_is_made_at() {
         panic!("a translation is a track of the file");
     };
     let order = track.translation.as_deref().unwrap();
-    assert_eq!(order.to.code, "en");
-    assert_eq!(order.from.map(|language| language.code), Some("fr"));
+    assert_eq!(order.to.code(), "en");
+    assert_eq!(
+        order.from.map(klapz_core::language::Language::code),
+        Some("fr")
+    );
     // The file's first complete French subtitle: not the forced one, shown first.
     assert_eq!(order.source_key, "3");
     assert_eq!(order.work.as_deref(), Some("Soul (2020)"));

@@ -196,7 +196,8 @@ impl Translations {
 fn file_name(order: &TranslationOrder) -> String {
     format!(
         "{}{TRANSLATION_MARK}{}.srt",
-        order.source_key, order.to.code
+        order.source_key,
+        order.to.code()
     )
 }
 
@@ -217,7 +218,7 @@ impl Work {
         let finished = match outcome {
             Ok(()) => Finished::Kept(self.place.clone()),
             Err(error) => {
-                tracing::warn!(%error, language = self.order.to.code, "a subtitle translation failed");
+                tracing::warn!(%error, language = self.order.to.code(), "a subtitle translation failed");
                 Finished::Failed
             }
         };
@@ -446,7 +447,7 @@ mod tests {
             batch: &BatchRequest<'_>,
         ) -> Result<Vec<String>, TranslationError> {
             assert_eq!(config.api_key, "sk-secret");
-            assert_eq!(batch.to.code, "en");
+            assert_eq!(batch.to.code(), "en");
             assert_eq!(batch.work, Some("Soul (2020)"));
             self.requests
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);

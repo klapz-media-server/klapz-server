@@ -4,6 +4,7 @@
 //! from the file it analyzed or from its metadata agent. Offsets are in milliseconds from the
 //! start of the media.
 
+use crate::language::LanguageTag;
 use crate::{ChapterId, MediaId, RatingKey};
 
 /// Where an item's chapters came from.
@@ -60,9 +61,8 @@ pub struct Chapter {
 /// A chapter's title in one language.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChapterTitle {
-    /// As a track's: two letters where the language has them (`fr`), else the tag as written
-    /// (`de-1901`, `pt-BR`).
-    pub language: String,
+    /// As a track's, its region kept where the file names one: `fr`, `pt-BR`.
+    pub language: LanguageTag,
     pub title: String,
 }
 

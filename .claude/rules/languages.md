@@ -21,11 +21,16 @@ labels (below).
   apart (TRUEFRENCH `fr-FR`, VFQ `fr-CA`); a language without one stands for all its regions
   in a filter, a region for itself alone. A well-formed code outside the list (`qaa`) is kept,
   its language `MIS`; a word naming no language (`unknown`) is none.
-- Storage keeps the canonical tag only (migration `m0052`); the scan and the importer write
-  nothing else. What a file wrote stays beside it as stated (`declared_language`).
-- Official API: the `Language` enum, or `Locale` (`language`, `script`, `region`, `tag`,
-  `name`, `nativeName`) and `LocaleInput` where a region counts. Only stated values stay text
-  (`StatedTrack.language`, `SideStream.statedLanguage`, `TrackField.STATED_*_LANGUAGE`).
+- Storage keeps the canonical tag only (migration `m0052`), a track's as a chapter title's;
+  the scan and the importer write nothing else. What a file wrote stays beside it as stated
+  (`declared_language`).
+- Official API: the `Language` enum (`SubtitleTranslation.language`), or `Locale` (`language`,
+  `script`, `region`, `tag`, `name`, `nativeName`) and `LocaleInput` where a region counts
+  (tracks, chapter titles, libraries). Only stated values stay text (`StatedTrack.language`,
+  `SideStream.statedLanguage`, `TrackField.STATED_*_LANGUAGE`), and a `LANGUAGES` setting,
+  which writes `Language`s by code as every setting is text.
+- Subtitle translation produces `core::translation::LANGUAGES`, a list of `Language`s whose
+  order is part of translated tracks' ids; it reads a source in any language.
 - Wire forms are derived from it in each adapter: Jellyfin's three-letter codes and English
   names, TVDB's codes, the transcoder's ISO 639-2 labels. Plex's labels are the exception:
   `api-plex::language_names` reproduces ICU 69's display of a tag in 32 locales, which is

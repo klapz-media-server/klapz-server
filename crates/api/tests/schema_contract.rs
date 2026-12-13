@@ -2120,7 +2120,7 @@ async fn chapters_are_signalled_only_when_asked_and_in_the_protocols_own_way() {
             title: title.map(ToOwned::to_owned),
             titles: title
                 .map(|title| klapz_core::chapter::ChapterTitle {
-                    language: "en".to_owned(),
+                    language: klapz_core::language::LanguageTag::parse("en-GB").unwrap(),
                     title: title.to_owned(),
                 })
                 .into_iter()
@@ -2170,13 +2170,16 @@ async fn chapters_are_signalled_only_when_asked_and_in_the_protocols_own_way() {
                 (433_224, 1_462_540, Some("Chapter 02")),
             ]
         );
-        assert_eq!(orders[0].chapters[0].titles[0].language, "en");
+        assert_eq!(
+            orders[0].chapters[0].titles[0].language.to_string(),
+            "en-GB"
+        );
         assert!(orders[0].chapters[1].titles.is_empty());
         assert!(orders[1].chapters.is_empty());
     }
     let read = schema
         .execute(as_owner(format!(
-            r#"{{ node(id: "{}") {{ ... on Movie {{ chapters {{ nodes {{ title titles {{ language title }} }} }} }} }} }}"#,
+            r#"{{ node(id: "{}") {{ ... on Movie {{ chapters {{ nodes {{ title titles {{ language {{ tag }} title }} }} }} }} }} }}"#,
             GlobalId::encode("Item", 577_986)
         )))
         .await;
@@ -2186,7 +2189,7 @@ async fn chapters_are_signalled_only_when_asked_and_in_the_protocols_own_way() {
         serde_json::json!([
             {
                 "title": "A Day in a Life",
-                "titles": [{ "language": "en", "title": "A Day in a Life" }],
+                "titles": [{ "language": { "tag": "en-GB" }, "title": "A Day in a Life" }],
             },
             { "title": null, "titles": [] },
         ])

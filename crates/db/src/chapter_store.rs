@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use klapz_core::chapter::{Chapter, ChapterSource, ChapterTitle, StatedChapter};
+use klapz_core::language::LanguageTag;
 use klapz_core::{ChapterId, MediaId, RatingKey};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -49,17 +50,21 @@ pub async fn chapters<C: ConnectionTrait>(
     Ok(chapters)
 }
 
-/// Titles grouped by the chapter they name, each chapter's in the order read.
+/// Titles grouped by the chapter they name, each chapter's in the order read. Only the scan
+/// writes them, in canonical tags: a row whose tag does not read is left out.
 fn titles_by_chapter(
     rows: Vec<item_chapter_title::Model>,
 ) -> HashMap<(i64, i32), Vec<ChapterTitle>> {
     let mut titles: HashMap<(i64, i32), Vec<ChapterTitle>> = HashMap::new();
     for row in rows {
+        let Some(language) = LanguageTag::parse(&row.language) else {
+            continue;
+        };
         titles
             .entry((row.item_id, row.position))
             .or_default()
             .push(ChapterTitle {
-                language: row.language,
+                language,
                 title: row.title,
             });
     }
@@ -131,13 +136,13 @@ pub fn row(
 pub fn title_row(
     item: i64,
     position: i32,
-    language: String,
+    language: LanguageTag,
     title: String,
 ) -> item_chapter_title::ActiveModel {
     item_chapter_title::ActiveModel {
         item_id: ActiveValue::Set(item),
         position: ActiveValue::Set(position),
-        language: ActiveValue::Set(language),
+        language: ActiveValue::Set(language.to_string()),
         title: ActiveValue::Set(title),
     }
 }

@@ -13,9 +13,10 @@ use klapz_core::settings::{self, SettingsCipher, SettingsRepository};
 use klapz_core::stream::{
     StreamTrack, SubtitleFormat, SubtitleMedia, SubtitleOrigin, SubtitleRequest, TranslationOrder,
 };
-use klapz_core::translation::{self, TranslationLanguage};
+use klapz_core::translation;
 use klapz_core::{MediaFile, MetadataItem, PartId, Principal, StreamId};
 
+use crate::language::Language;
 use crate::media::Track;
 use crate::node::GlobalId;
 use crate::schema::ApiContext;
@@ -25,7 +26,7 @@ use crate::schema::ApiContext;
 pub(crate) async fn languages(
     settings: &dyn SettingsRepository,
     cipher: Option<&SettingsCipher>,
-) -> Vec<&'static TranslationLanguage> {
+) -> Vec<klapz_core::language::Language> {
     match translation::config(settings, cipher).await {
         Ok(config) => config.map(|config| config.languages).unwrap_or_default(),
         Err(error) => {
@@ -107,7 +108,7 @@ fn translation_order(
     Some(TranslationOrder {
         source: origin,
         source_key: key,
-        from: translation::source_language(source),
+        from: translation::track_language(source),
         to: translated.language,
         work: work.map(str::to_owned),
     })
@@ -133,14 +134,9 @@ pub struct SubtitleTranslation(pub klapz_core::translation::Translation);
 
 #[Object]
 impl SubtitleTranslation {
-    /// The language it is translated into, ISO 639-1: `fr`.
-    async fn language(&self) -> &'static str {
-        self.0.language.code
-    }
-
-    /// The language's name in English: `French`.
-    async fn language_name(&self) -> &'static str {
-        self.0.language.name
+    /// The language it is translated into, which the track's own `language` names.
+    async fn language(&self) -> Language {
+        self.0.language.into()
     }
 
     /// The subtitle of the same file it is translated from.

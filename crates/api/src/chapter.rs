@@ -18,6 +18,7 @@ use klapz_core::{ChapterId, RatingKey};
 use crate::cursor::OpaqueCursor;
 use crate::int64::Int64;
 use crate::item::Item;
+use crate::language::Locale;
 use crate::loader::VersionsLoader;
 use crate::media::Version;
 use crate::node::GlobalId;
@@ -95,7 +96,7 @@ impl ChapterObject {
             .titles
             .iter()
             .map(|title| ChapterTitleObject {
-                language: title.language.clone(),
+                language: Locale(title.language),
                 title: title.title.clone(),
             })
             .collect()
@@ -127,9 +128,8 @@ impl ChapterObject {
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(name = "ChapterTitle")]
 pub struct ChapterTitleObject {
-    /// The language, as a track's: two letters where it has them (`fr`), else the tag the file
-    /// writes (`de-1901`, `pt-BR`).
-    pub language: String,
+    /// The language, as a track's, with the region the file names: `fr`, `pt-BR`.
+    pub language: Locale,
     /// The name in that language.
     pub title: String,
 }
