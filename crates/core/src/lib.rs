@@ -25,6 +25,7 @@ pub mod language;
 pub mod library;
 pub mod lifecycle;
 pub mod marker;
+pub mod mcp_token;
 pub mod metadata;
 pub mod oauth;
 pub mod page;

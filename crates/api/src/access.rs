@@ -152,7 +152,8 @@ pub enum ExtensionType {
     /// The Jellyfin server API.
     Jellyfin,
     /// The Model Context Protocol, at `/mcp`: an assistant's client reading the schema and
-    /// running queries and mutations as the user, signed in through OAuth.
+    /// running queries and mutations as the user, with a personal token the user created or
+    /// signed in through OAuth. An owner switches it on; the user then sets its clients up.
     Mcp,
 }
 
@@ -320,8 +321,10 @@ impl UserExtensionObject {
     }
 
     /// The devices holding a token of their own on this connection: Jellyfin's clients signed
-    /// in with the user's password, the MCP clients the user approved (`deviceName` the
-    /// client's, `client` the host it was sent back to). The latest first; empty for Plex.
+    /// in with the user's password; for MCP, the user's personal tokens (`deviceName` the name
+    /// it gave, `client` empty) and the clients it approved through OAuth (`deviceName` the
+    /// client's, `client` the host it was sent back to). The latest sign-in first; empty for
+    /// Plex.
     async fn devices(&self, context: &Context<'_>) -> Result<Vec<ExtensionDeviceObject>> {
         Ok(repository(context)?
             .devices(self.0.user, self.0.extension)
@@ -334,7 +337,7 @@ impl UserExtensionObject {
 
 /// A device signed in through an extension.
 #[derive(Debug, Clone)]
-pub struct ExtensionDeviceObject(SignedInDevice);
+pub struct ExtensionDeviceObject(pub(crate) SignedInDevice);
 
 #[Object(name = "ExtensionDevice")]
 impl ExtensionDeviceObject {
@@ -349,7 +352,8 @@ impl ExtensionDeviceObject {
         &self.0.device.name
     }
 
-    /// The application that signed in.
+    /// The application that signed in. Empty for an MCP personal token, which no
+    /// application signed in for.
     async fn client(&self) -> &str {
         &self.0.device.client
     }
@@ -359,9 +363,20 @@ impl ExtensionDeviceObject {
         &self.0.device.client_version
     }
 
+    /// Its first sign-in: when an MCP personal token was created.
+    async fn created_at(&self) -> DateTime {
+        self.0.created_at.into()
+    }
+
     /// Its last sign-in.
     async fn signed_in_at(&self) -> DateTime {
         self.0.signed_in_at.into()
+    }
+
+    /// The last time its token opened something, to the minute. Null until it has: a token
+    /// never used, or not since this was recorded.
+    async fn last_used_at(&self) -> Option<DateTime> {
+        self.0.last_used_at.map(DateTime::from)
     }
 }
 

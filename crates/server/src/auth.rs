@@ -15,22 +15,57 @@
 //! The Jellyfin surface, below its own base path, takes Jellyfin tokens and nothing else: only
 //! a user connected through the Jellyfin extension reaches it, whatever else it holds. Its
 //! clients carry the token in their own headers, which `klapz-api-jellyfin` reads. The MCP
-//! surface likewise takes its OAuth access tokens alone, as `Authorization: Bearer`, and its
-//! OAuth endpoints are open.
+//! surface likewise takes its own tokens alone, as `Authorization: Bearer`: a personal token
+//! its user created, or an OAuth access token. Its OAuth endpoints are open.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use klapz_core::access::{
     connection_uris_for_host, token_digest, user_principal, AccessRepository, Extension,
 };
-use klapz_core::account::SessionKey;
+use klapz_core::account::{SessionKey, SignInThrottle};
 use klapz_core::{Principal, PublishedServer};
 
 use crate::remote_tokens::RemoteTokens;
+
+/// How long a personal token that opened `/mcp` is still looked up from a peer refused for its
+/// failures.
+const ACCEPTED_TOKEN_MEMORY_SECONDS: i64 = 24 * 60 * 60;
+
+/// Failed MCP personal tokens, counted by peer address as `signIn` counts a login's failures:
+/// past five in fifteen minutes, a peer's tokens are refused unread for the rest of the window.
+/// Behind a proxy or a tunnel every client is the same peer, so a token that opened the surface
+/// in the last day is still looked up: an attack does not lock out the clients in use.
+#[derive(Debug, Default)]
+struct TokenThrottle {
+    failures: SignInThrottle,
+    /// The digests of the tokens that opened the surface, and when they last did.
+    accepted: Mutex<HashMap<String, i64>>,
+}
+
+impl TokenThrottle {
+    fn allows(&self, peer: &str, digest: &str, now: i64) -> bool {
+        self.failures.allows(peer, now)
+            || self
+                .accepted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(digest)
+                .is_some_and(|&at| now - at < ACCEPTED_TOKEN_MEMORY_SECONDS)
+    }
+
+    fn record_accepted(&self, digest: String, now: i64) {
+        let mut accepted = self.accepted.lock().unwrap_or_else(PoisonError::into_inner);
+        accepted.retain(|_, &mut at| now - at < ACCEPTED_TOKEN_MEMORY_SECONDS);
+        accepted.insert(digest, now);
+    }
+}
 
 /// The header and query parameter carrying a Plex token.
 ///
@@ -54,6 +89,7 @@ pub struct Access {
     users: Arc<dyn AccessRepository>,
     remote: Option<Arc<RemoteTokens>>,
     sessions: Option<Arc<SessionKey>>,
+    mcp_tokens: TokenThrottle,
 }
 
 impl Access {
@@ -62,6 +98,7 @@ impl Access {
             users,
             remote: None,
             sessions: None,
+            mcp_tokens: TokenThrottle::default(),
         }
     }
 
@@ -107,6 +144,10 @@ impl Access {
     /// and the user paired with that account is the caller. A storage failure refuses the token
     /// rather than the server.
     async fn plex_token_of(&self, token: &str) -> Option<Principal> {
+        // Ours, never plex.tv's: it is not sent there to be looked up.
+        if token.starts_with(klapz_core::mcp_token::PREFIX) {
+            return None;
+        }
         let Some(account) = self.remote.as_ref()?.account_of(token).await else {
             tracing::debug!("refused a token no account service attributes");
             return None;
@@ -127,24 +168,47 @@ impl Access {
         }
     }
 
-    /// Who an MCP access token belongs to: the user of the grant it was issued under, while
-    /// the grant stands.
-    async fn mcp_token_of(&self, token: &str) -> Option<Principal> {
-        let key = self.sessions.as_ref()?;
-        match klapz_core::oauth::grant_of_access(
-            self.users.as_ref(),
-            key,
-            token,
-            klapz_core::now_epoch(),
-        )
-        .await
-        {
+    /// Who an MCP token belongs to: the user of the personal token's device, or of the grant
+    /// an OAuth access token was issued under, while it stands. `peer` is the socket address
+    /// the token came from, which failed personal tokens are counted by.
+    async fn mcp_token_of(&self, token: &str, peer: &str) -> Option<Principal> {
+        let now = klapz_core::now_epoch();
+        let grant = if token.starts_with(klapz_core::mcp_token::PREFIX) {
+            self.personal_token_grant(token, peer, now).await
+        } else {
+            // An OAuth access token is signed and checked in constant time: nothing to
+            // throttle.
+            let key = self.sessions.as_ref()?;
+            klapz_core::oauth::grant_of_access(self.users.as_ref(), key, token, now).await
+        };
+        match grant {
             Ok(grant) => grant.map(klapz_core::access::Grant::into_principal),
             Err(error) => {
                 tracing::warn!(%error, "could not look an MCP token up");
                 None
             }
         }
+    }
+
+    async fn personal_token_grant(
+        &self,
+        token: &str,
+        peer: &str,
+        now: i64,
+    ) -> Result<Option<klapz_core::access::Grant>, klapz_core::access::AccessError> {
+        let digest = token_digest(token);
+        if !self.mcp_tokens.allows(peer, &digest, now) {
+            tracing::warn!(%peer, "refused an MCP token unread: too many failures from there");
+            return Ok(None);
+        }
+        let grant = klapz_core::mcp_token::grant_of_token(self.users.as_ref(), token, now).await?;
+        if grant.is_some() {
+            self.mcp_tokens.record_accepted(digest, now);
+        } else {
+            tracing::warn!(%peer, "refused an MCP token that opens nothing");
+            self.mcp_tokens.failures.record_failure(peer, now);
+        }
+        Ok(grant)
     }
 
     /// Who a Jellyfin token belongs to: the user of the device it was given to.
@@ -263,12 +327,12 @@ pub async fn require_token(
             None => StatusCode::UNAUTHORIZED.into_response(),
         };
     }
-    // An MCP client presents the access token OAuth gave it, and nothing else opens the
-    // surface: not a session, which a browser holds, nor a Plex token.
+    // An MCP client presents its personal token or the access token OAuth gave it, and
+    // nothing else opens the surface: not a session, which a browser holds, nor a Plex token.
     if path == klapz_api_mcp::PATH {
         let token = bearer_token(&request).map(str::to_owned);
         let caller = match token {
-            Some(token) => access.mcp_token_of(&token).await,
+            Some(token) => access.mcp_token_of(&token, &peer(&request)).await,
             None => None,
         };
         let Some(principal) = caller else {
@@ -322,6 +386,18 @@ pub async fn require_token(
 
     request.extensions_mut().insert(principal);
     next.run(request).await
+}
+
+/// The socket address a request came from, as text; a proxy's when there is one, since what
+/// the client writes in `X-Forwarded-For` proves nothing.
+fn peer(request: &Request) -> String {
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map_or_else(
+            || "unknown".to_owned(),
+            |ConnectInfo(address)| address.ip().to_canonical().to_string(),
+        )
 }
 
 /// The session cookie's value, if the request carries one.
@@ -955,6 +1031,158 @@ mod tests {
         assert_eq!(
             send(app, Request::builder().uri("/oauth/token")).await,
             (StatusCode::OK, "anonymous".to_owned())
+        );
+    }
+
+    /// `alice`, an active user whose MCP extension an owner switched on, holding a personal
+    /// token; the routes answer who is asking.
+    async fn personal_token_fixture() -> (Router, Arc<InMemoryAccess>, klapz_core::UserId, String) {
+        let users = Arc::new(InMemoryAccess::default());
+        let alice = users.add_user("alice", ServerRole::User).unwrap().id;
+        users
+            .connect_extension(alice, Protocol::Mcp, "mcp", 0)
+            .await
+            .unwrap();
+        let (token, _) = klapz_core::mcp_token::create(users.as_ref(), alice, "laptop", 0)
+            .await
+            .unwrap();
+        let access = Arc::new(
+            Access::new(Arc::clone(&users) as Arc<dyn AccessRepository>)
+                .with_remote_tokens(crate::remote_tokens::RemoteTokens::new(Arc::new(
+                    StubDirectory::default(),
+                )))
+                .with_sessions(Arc::new(SessionKey::generate())),
+        );
+        let app = Router::new()
+            .route("/library/sections", get(whoami))
+            .route("/graphql", get(whoami))
+            .route("/subtitles/{name}", get(whoami))
+            .route(klapz_api_mcp::PATH, get(whoami))
+            .layer(axum::middleware::from_fn_with_state(access, require_token));
+        (app, users, alice, token)
+    }
+
+    fn on_mcp(token: &str, peer: &str) -> axum::http::request::Builder {
+        Request::builder()
+            .uri(klapz_api_mcp::PATH)
+            .header("Authorization", format!("Bearer {token}"))
+            .extension(axum::extract::ConnectInfo(
+                peer.parse::<std::net::SocketAddr>().unwrap(),
+            ))
+    }
+
+    #[tokio::test]
+    async fn a_personal_token_opens_the_mcp_surface_and_nothing_else() {
+        let (app, _, _, token) = personal_token_fixture().await;
+        assert_eq!(
+            send(app.clone(), on_mcp(&token, "192.0.2.1:5000")).await,
+            (StatusCode::OK, "alice".to_owned())
+        );
+        for request in [
+            Request::builder()
+                .uri("/library/sections")
+                .header("Authorization", format!("Bearer {token}")),
+            Request::builder()
+                .uri("/library/sections")
+                .header("X-Plex-Token", &token),
+            Request::builder().uri(format!("/subtitles/a.vtt?token={token}")),
+        ] {
+            let (status, _) = send(app.clone(), request).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        // `/graphql` lets a caller who is nobody in, and the token does not make it anyone.
+        assert_eq!(
+            send(
+                app,
+                Request::builder()
+                    .uri("/graphql")
+                    .header("Authorization", format!("Bearer {token}")),
+            )
+            .await,
+            (StatusCode::OK, "anonymous".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_personal_token_stops_at_once_when_revoked_switched_off_or_its_user_shut_out() {
+        let (app, users, alice, token) = personal_token_fixture().await;
+        let refused = |token: String| {
+            let app = app.clone();
+            async move {
+                let response = app
+                    .oneshot(
+                        on_mcp(&token, "192.0.2.1:5000")
+                            .header("Host", "media.example.org")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+                assert!(response.headers()["www-authenticate"]
+                    .to_str()
+                    .unwrap()
+                    .starts_with("Bearer "));
+            }
+        };
+        let device = users.devices(alice, Protocol::Mcp).await.unwrap()[0]
+            .device
+            .id
+            .clone();
+        users
+            .forget_device(alice, Protocol::Mcp, &device)
+            .await
+            .unwrap();
+        refused(token).await;
+
+        let (token, _) = klapz_core::mcp_token::create(users.as_ref(), alice, "laptop", 0)
+            .await
+            .unwrap();
+        users.set_active(alice, false, 0).await.unwrap();
+        refused(token.clone()).await;
+        users.set_active(alice, true, 0).await.unwrap();
+        assert_eq!(
+            send(app.clone(), on_mcp(&token, "192.0.2.1:5000")).await,
+            (StatusCode::OK, "alice".to_owned())
+        );
+        users
+            .disable_extension(alice, Protocol::Mcp, 0)
+            .await
+            .unwrap();
+        refused(token).await;
+    }
+
+    #[tokio::test]
+    async fn failed_personal_tokens_are_throttled_by_peer_but_a_token_in_use_still_opens() {
+        let (app, users, alice, in_use) = personal_token_fixture().await;
+        let attacker = "198.51.100.7:4000";
+        assert_eq!(
+            send(app.clone(), on_mcp(&in_use, attacker)).await.0,
+            StatusCode::OK
+        );
+        for guess in 0..klapz_core::account::MAX_FAILED_SIGN_INS {
+            let forged = format!("{}{guess:064}", klapz_core::mcp_token::PREFIX);
+            assert_eq!(
+                send(app.clone(), on_mcp(&forged, attacker)).await.0,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        let (fresh, _) = klapz_core::mcp_token::create(users.as_ref(), alice, "desktop", 0)
+            .await
+            .unwrap();
+        // From there, a token is not even looked up, unless it opened the surface lately: an
+        // attacker behind the same proxy does not lock the clients in use out.
+        assert_eq!(
+            send(app.clone(), on_mcp(&fresh, attacker)).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            send(app.clone(), on_mcp(&in_use, attacker)).await,
+            (StatusCode::OK, "alice".to_owned())
+        );
+        assert_eq!(
+            send(app, on_mcp(&fresh, "192.0.2.1:5000")).await,
+            (StatusCode::OK, "alice".to_owned())
         );
     }
 

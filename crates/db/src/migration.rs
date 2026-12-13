@@ -59,6 +59,7 @@ mod m0054_chapter_title;
 mod m0055_marker_detection;
 mod m0056_requested_task;
 mod m0057_setting_value_text;
+mod m0058_device_last_use;
 
 use sea_orm_migration::prelude::*;
 
@@ -125,6 +126,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0055_marker_detection::Migration),
             Box::new(m0056_requested_task::Migration),
             Box::new(m0057_setting_value_text::Migration),
+            Box::new(m0058_device_last_use::Migration),
         ]
     }
 }

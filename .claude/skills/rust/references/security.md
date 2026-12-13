@@ -7,6 +7,7 @@
 - [Executing ffmpeg](#executing-ffmpeg)
 - [Fetching a URL a client names](#fetching-a-url-a-client-names)
 - [Tokens and authentication](#tokens-and-authentication)
+- [The MCP surface](#the-mcp-surface)
 - [No unauthenticated access](#no-unauthenticated-access)
 - [SQL](#sql)
 - [XML](#xml)
@@ -166,10 +167,12 @@ Because the token sometimes travels in the URL, it ends up in access logs, `Refe
 browser history. Consequences: no full URL in logs (see [Logging](#logging)), and a bounded token
 lifetime with revocation.
 
-Every credential names a user: a Plex token is looked up by its digest in `user_extension`, and a
-session is a signed JWT — in its cookie for a browser, as `Authorization: Bearer` for a script —
-checked by the HMAC verification of its key, which is constant-time, then against the user's
-current state. There is no shared admin token to compare and nothing granted to an address.
+Every credential names a user: a Plex token is the one plex.tv says belongs to the account a user
+paired, a Jellyfin or MCP personal token is looked up by its digest in `extension_device`, and a
+session or an MCP OAuth access token is a signed JWT checked by the HMAC verification of its key,
+which is constant-time — a session in its cookie for a browser, as `Authorization: Bearer` for a
+script — then against the user's current state. There is no shared admin token to compare and
+nothing granted to an address.
 
 The spec's scopes (`shared user` / `admin`) are not decorative. Destructive or configuration
 operations — `DELETE /library/sections/{id}`, `PUT /:/prefs`, `/status/sessions/terminate`,
@@ -182,6 +185,32 @@ Finally, authorization is about the object. A valid `ratingKey` or `partId` does
 bearer is entitled to it: check membership in a library shared with them, in the SQL query
 rather than afterwards — a forgotten filter is invisible, while a missing join fails the test.
 
+## The MCP surface
+
+`/mcp` lets an AI assistant run the official API as a user (`mcp-adapter` rule). Same principal
+model as every surface: the caller is always a user, with exactly its rights, the schema's checks
+unchanged, and the rule that no route takes a path untouched — the tools run GraphQL documents,
+nothing else.
+
+- **Owners allow it.** The user's `mcp` connection is switched on by an owner only; off, or the
+  user inactive or deleted, every MCP token of that user stops at the next request.
+- **Its own credentials, and only there.** A personal token (`klapz_mcp_` + 64 hex, shown once,
+  digest stored) or an OAuth access token, as `Authorization: Bearer`; neither opens any other
+  surface, and neither a session nor a Plex token opens `/mcp`. Without a valid one: `401` with
+  `WWW-Authenticate: Bearer`. A token with the prefix is never sent to plex.tv.
+- **Guessing is throttled.** Failed personal tokens count per peer socket address, five per
+  fifteen minutes as `signIn`'s; past that, the peer's unknown tokens are refused unread while
+  tokens that opened `/mcp` in the last day still work, so an attacker sharing a tunnel's address
+  cannot lock the clients in use out. Failures are logged with the peer.
+- **Reads and changes stay apart.** `execute_query` runs documents of queries alone and
+  `execute_mutation` of mutations alone, checked on the parsed document before anything runs: a
+  mutation smuggled into the read-only tool would run without the confirmation a person relies
+  on. Subscriptions run through neither.
+- **No browser page.** Any request carrying an `Origin` is refused, so a page a user visits
+  cannot drive `/mcp` with a token it does not hold anyway.
+- **Bounded.** A document over 32 KiB is refused, an answer over 100 kB refused rather than cut,
+  and the server's request timeout applies as on `/graphql`.
+
 ## No unauthenticated access
 
 Plex lets an administrator declare address ranges exempt from authentication (`allowedNetworks`).
@@ -191,9 +220,12 @@ proxy makes every stranger a local peer. Every request that reaches content is a
 What stays open without a credential is short and opens nothing: `/identity` (the server
 published at the address used, as a `PublishedServer` that grants no right), `/web` and `/admin`
 (pages holding no data), `/graphql` for a caller who is nobody (`signIn`; every resolver answers
-nobody as if nothing existed), a stream's own addresses under their per-stream secret, and the
-transcoder's callbacks, which answer only on loopback and only to the unguessable id of a running
-session. Where the socket address is checked, as for those callbacks, it is the **socket**
+nobody as if nothing existed), the OAuth endpoints an MCP client signs in through
+(`/.well-known/oauth-*`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`: metadata, a
+signed registration that stores nothing, a redirect to the web client's approval page, and an
+exchange whose code or refresh token is the credential), a stream's own addresses under their
+per-stream secret, and the transcoder's callbacks, which answer only on loopback and only to the
+unguessable id of a running session. Where the socket address is checked, as for those callbacks, it is the **socket**
 address, never `X-Forwarded-For` or `X-Real-IP`, which the client writes; and an IPv4-mapped IPv6
 address (`::ffff:a.b.c.d`) is reduced to its IPv4 form before the check.
 

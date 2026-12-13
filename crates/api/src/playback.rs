@@ -863,9 +863,9 @@ impl Mutation {
         crate::access::remove_library_permission(context, &user_id, &library_id).await
     }
 
-    /// Switches a user's connection off: it opens nothing more, its devices are forgotten and
-    /// its identifier is kept. Whether it was on. For the server's owners; through Jellyfin,
-    /// for the user itself too.
+    /// Switches a user's connection off: it opens nothing more, its devices are forgotten (for
+    /// MCP, its personal tokens and OAuth grants) and its identifier is kept. Whether it was
+    /// on. For the server's owners; through Jellyfin, for the user itself too.
     async fn disable_extension(
         &self,
         context: &Context<'_>,
@@ -878,8 +878,8 @@ impl Mutation {
     /// Connects a user through an extension, or switches its connection back on, keeping the
     /// identifier clients recognize. No token comes of it: Plex's clients present the one
     /// plex.tv hands them once the user paired, Jellyfin's sign in with the user's password,
-    /// MCP's through OAuth, which connects the user approving one. For the server's owners;
-    /// through Jellyfin and MCP, for the user itself too.
+    /// MCP's present a token the user creates with `createMcpToken` or sign in through OAuth.
+    /// For the server's owners; through Jellyfin, for the user itself too.
     async fn connect_extension(
         &self,
         context: &Context<'_>,
@@ -890,9 +890,10 @@ impl Mutation {
         crate::access::connect_extension(context, &user_id, extension).await
     }
 
-    /// Signs one device out of a user's connection: its token opens nothing more, and the
-    /// device signs in again with the password. Whether there was such a device. For the
-    /// server's owners, and for the user itself.
+    /// Signs one device out of a user's connection: its token opens nothing more. A Jellyfin
+    /// device signs in again with the password; an MCP personal token or OAuth grant is
+    /// revoked. Whether there was such a device. For the server's owners, and for the user
+    /// itself.
     async fn forget_extension_device(
         &self,
         context: &Context<'_>,
@@ -1007,6 +1008,19 @@ impl Mutation {
         crate::account::sign_in_through_extension(context, input).await
     }
 
+    /// Creates a personal token for one of the caller's MCP clients, which `/mcp` takes as
+    /// `Authorization: Bearer`: shown once, kept as a digest, and listed as a device of the
+    /// caller's MCP extension until `forgetExtensionDevice` revokes it. It opens `/mcp` alone,
+    /// with the caller's rights. An owner must have switched the caller's MCP extension on.
+    async fn create_mcp_token(
+        &self,
+        context: &Context<'_>,
+        #[graphql(desc = "The client the token is for.")]
+        input: crate::mcp_token::CreateMcpTokenInput,
+    ) -> Result<crate::mcp_token::CreateMcpTokenPayload> {
+        crate::mcp_token::create_mcp_token(context, input).await
+    }
+
     /// Registers an MCP client for OAuth (RFC 7591), what `/oauth/register` binds onto. Stores
     /// nothing: the identifier carries the registration. Open to anyone.
     async fn register_mcp_client(
@@ -1018,9 +1032,9 @@ impl Mutation {
         crate::mcp_oauth::register_mcp_client(context, input)
     }
 
-    /// Approves an MCP client's OAuth request for the caller, switching the caller's MCP
-    /// connection on: answers where to send the browser, the client's redirect URI with a code
-    /// good once for a minute. PKCE with `S256` is required.
+    /// Approves an MCP client's OAuth request for the caller, once an owner switched the
+    /// caller's MCP extension on: answers where to send the browser, the client's redirect URI
+    /// with a code good once for a minute. PKCE with `S256` is required.
     async fn approve_mcp_client(
         &self,
         context: &Context<'_>,

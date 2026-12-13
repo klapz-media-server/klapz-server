@@ -22,6 +22,7 @@ history in `docs/`.
 | `graphql-api` | `crates/api`: Relay conventions, scalars, rights, schema regeneration |
 | `plex-adapter` | `crates/api-plex`: endpoint workflow, wire rules settled by capture, deliberate answers |
 | `jellyfin-adapter` | `crates/api-jellyfin`: surface, ids, measuring against the reference |
+| `mcp-adapter` | `crates/api-mcp`: the MCP extension, its three tools, personal tokens, OAuth |
 | `storage` | `crates/db`: migrations, schema design, single write paths, importer |
 | `access` | accounts, authentication, sessions, CORS, pairing |
 | `playback` | streams, playback sessions, their lifecycle |
